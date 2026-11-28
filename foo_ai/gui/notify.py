@@ -10,6 +10,7 @@ the decision to send live in the hub.
 from __future__ import annotations
 
 import secrets
+import ssl
 import urllib.error
 import urllib.request
 
@@ -20,6 +21,17 @@ SERVER = "https://ntfy.sh"
 _PREFIX = "foo-ai"
 _WORDS = 3
 _LIMIT = 160
+
+# The platform's certificate bundle, in the order a distribution keeps it.
+# Python's own store is tried first; this is the fallback for a build that
+# ships none, such as the python.org framework on macOS.
+_CA_BUNDLES = (
+    "/etc/ssl/cert.pem",
+    "/etc/ssl/certs/ca-certificates.crt",
+    "/etc/pki/tls/certs/ca-bundle.crt",
+    "/etc/ssl/ca-bundle.pem",
+)
+_context: ssl.SSLContext | None = None
 
 _KINDS = {
     "ready": ("Foo AI is ready", "white_check_mark"),
@@ -33,6 +45,30 @@ _TEST_BODY = "Foo AI can reach this phone."
 
 class NotifyError(Exception):
     """ntfy.sh did not accept the message. The text is safe to show."""
+
+
+def https_context() -> ssl.SSLContext:
+    """The context the POST verifies ntfy.sh with.
+
+    ``create_default_context`` trusts nothing when the interpreter ships no
+    bundle of its own, which the python.org framework build does not, and the
+    handshake then fails before the message is sent. An empty store falls back
+    to the platform bundle; a build with its own store keeps it. The context is
+    made once and shared by every send.
+    """
+    global _context
+    if _context is None:
+        context = ssl.create_default_context()
+        if context.cert_store_stats().get("x509_ca", 0) == 0:
+            for bundle in _CA_BUNDLES:
+                try:
+                    context.load_verify_locations(cafile=bundle)
+                except (OSError, ssl.SSLError):
+                    continue
+                if context.cert_store_stats().get("x509_ca", 0) > 0:
+                    break
+        _context = context
+    return _context
 
 
 class _RefuseRedirect(urllib.request.HTTPRedirectHandler):
@@ -98,14 +134,22 @@ def post_ntfy(topic: str, title: str, message: str, tag: str, *, timeout: float 
             "Content-Type": "text/plain; charset=utf-8",
         },
     )
-    opener = urllib.request.build_opener(_RefuseRedirect)
+    opener = urllib.request.build_opener(
+        _RefuseRedirect, urllib.request.HTTPSHandler(context=https_context())
+    )
     try:
         response = opener.open(request, timeout=timeout)
     except NotifyError:
         raise
     except urllib.error.HTTPError as exc:
         raise NotifyError(f"HTTP {exc.code}") from None
-    except (urllib.error.URLError, TimeoutError, OSError):
+    except urllib.error.URLError as exc:
+        if isinstance(exc.reason, ssl.SSLCertVerificationError):
+            raise NotifyError(
+                "the notification server's certificate could not be verified"
+            ) from None
+        raise NotifyError("the notification server did not answer") from None
+    except (TimeoutError, OSError):
         raise NotifyError("the notification server did not answer") from None
     try:
         response.read()

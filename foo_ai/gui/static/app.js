@@ -1205,7 +1205,8 @@ function togglePane(side) {
 }
 
 /* The sheet shows the provider the page is on; Save writes it to the settings
-   file and switches to it. The key is write-only: the page never reads it.
+   file and switches to it, and closing the sheet writes a block that changed
+   the same way. The key is write-only: the page never reads it.
    The local reasoning block is shown only for a provider that sends one, so a
    cloud provider has no fields for a body it never carries. */
 function reasoningBlock() {
@@ -1239,21 +1240,21 @@ function fillProviderForm() {
 }
 
 function openSettings() {
-  fillProviderForm();
+  /* A sheet already open keeps its edits: opening it again only takes the
+     caret, so a menu or a shortcut cannot drop a field typed by hand. */
+  if (settingsLayer.hidden) fillProviderForm();
   settingsLayer.hidden = false;
   settingsBaseUrl.focus();
   settingsBaseUrl.select();
 }
 
-function closeSettings() {
+function hideSettings() {
   settingsLayer.hidden = true;
 }
 
-async function saveProviderSettings() {
-  if (!state.providerName) {
-    toast('No provider to save.', 'bad');
-    return;
-  }
+/* The provider block as the page holds it: the four fields, the key when one
+   was typed or cleared, and the reasoning keys when that block is shown. */
+function providerBody() {
   const body = {
     name: state.providerName,
     base_url: settingsBaseUrl.value.trim(),
@@ -1268,21 +1269,57 @@ async function saveProviderSettings() {
   }
   if (settingsKeyClear.checked) body.api_key = '';
   else if (settingsKey.value !== '') body.api_key = settingsKey.value;
+  return body;
+}
+
+/* Whether the sheet holds an edit the file does not: a provider field that
+   differs from the saved provider, a key typed or cleared, or a notification
+   field that differs from the saved one. Closing an untouched sheet writes
+   nothing. */
+function providerChanged() {
+  const provider = state.provider;
+  if (!provider) return false;
+  if (settingsBaseUrl.value.trim() !== (provider.base_url || '')) return true;
+  if (settingsModel.value.trim() !== (provider.model || '')) return true;
+  if (settingsWindow.value.trim() !== String(provider.context_window)) return true;
+  if (settingsKeyClear.checked || settingsKey.value !== '') return true;
+  const block = reasoningBlock();
+  if (!block) return false;
+  const effort = typeof block.reasoning_effort === 'string' ? block.reasoning_effort : '';
+  return settingsEffort.value.trim() !== effort
+    || settingsThinkingParam.checked !== (block.thinking === true);
+}
+
+function notifyChanged() {
+  const notify = state.notify || { enabled: false, topic: '' };
+  return notifyEnabled.checked !== (notify.enabled === true)
+    || notifyTopic.value.trim() !== (notify.topic || '');
+}
+
+/* Write the provider block. Returns the saved provider, or null when the save
+   was refused; the toast says why and the fields keep the edit. */
+async function writeProvider() {
+  if (!state.providerName) {
+    toast('No provider to save.', 'bad');
+    return null;
+  }
   setBusy(true, 'saving the provider…');
   try {
-    const saved = await postJson('/api/provider/save', body);
+    const saved = await postJson('/api/provider/save', providerBody());
     if (!saved.ok) throw new Error(saved.error || 'the provider was refused');
     await loadState();
-    closeSettings();
-    toast(`Provider ${saved.provider.name} saved.`, 'ok');
+    return saved.provider;
   } catch (error) {
     toast(String(error.message || error), 'bad');
+    return null;
   } finally {
     setBusy(false);
   }
 }
 
-async function saveNotifySettings() {
+/* Write the notification block. Returns the saved pair, or null when the save
+   was refused; a blank topic comes back as the one the hub made. */
+async function writeNotify() {
   setBusy(true, 'saving notification…');
   try {
     const saved = await postJson('/api/notify', {
@@ -1293,14 +1330,54 @@ async function saveNotifySettings() {
     state.notify = { enabled: saved.enabled === true, topic: saved.topic || '' };
     notifyEnabled.checked = state.notify.enabled;
     notifyTopic.value = state.notify.topic;
-    toast(state.notify.enabled ? 'Notification on.' : 'Notification off.', 'ok');
-    return saved;
+    return state.notify;
   } catch (error) {
     toast(String(error.message || error), 'bad');
     return null;
   } finally {
     setBusy(false);
   }
+}
+
+/* Save provider writes the block, switches to it, and closes the sheet. */
+async function saveProviderSettings() {
+  const provider = await writeProvider();
+  if (!provider) return;
+  hideSettings();
+  toast(`Provider ${provider.name} saved.`, 'ok');
+}
+
+async function saveNotifySettings() {
+  const notify = await writeNotify();
+  if (!notify) return null;
+  toast(notify.enabled ? 'Notification on.' : 'Notification off.', 'ok');
+  return notify;
+}
+
+/* Every way out of the sheet but Cancel keeps what the page holds: a block
+   that changed is written first, and a refused write keeps the sheet open so
+   the toast can say why. Closing an untouched sheet writes nothing. */
+async function closeSettings() {
+  if (settingsLayer.hidden) return;
+  let provider = null;
+  let notify = null;
+  if (providerChanged()) {
+    provider = await writeProvider();
+    if (!provider) return;
+  }
+  if (notifyChanged()) {
+    notify = await writeNotify();
+    if (!notify) return;
+  }
+  hideSettings();
+  if (provider && notify) toast('Settings saved.', 'ok');
+  else if (provider) toast(`Provider ${provider.name} saved.`, 'ok');
+  else if (notify) toast(notify.enabled ? 'Notification on.' : 'Notification off.', 'ok');
+}
+
+/* Cancel drops the edits: the next open fills the fields from the saved state. */
+function cancelSettings() {
+  hideSettings();
 }
 
 async function testNotify() {
@@ -1393,7 +1470,8 @@ function wire() {
 
   $('settings-open').addEventListener('click', openSettings);
   $('settings-close').addEventListener('click', closeSettings);
-  $('settings-cancel').addEventListener('click', closeSettings);
+  $('settings-save-close').addEventListener('click', closeSettings);
+  $('settings-cancel').addEventListener('click', cancelSettings);
   $('settings-scrim').addEventListener('click', closeSettings);
   $('settings-form').addEventListener('submit', (event) => event.preventDefault());
   $('settings-provider-save').addEventListener('click', saveProviderSettings);
