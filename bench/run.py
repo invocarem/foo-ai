@@ -32,7 +32,7 @@ from pathlib import Path
 from foo_ai.client import ChatError, Client, Completion
 from foo_ai.config import Config, ConfigError, Provider, load_config, local_reasoning, user_config_path
 from foo_ai.skill import SkillCatalog, load_skills, system_prompt
-from foo_ai.tools import Toolbox, normalize_questions, parse_arguments
+from foo_ai.tools import Toolbox, normalize_questions, parse_arguments, plan_edit
 from foo_ai.usage import parse_usage
 
 _TOP_KEYS = {"prompt", "note", "expect", "history"}
@@ -259,19 +259,37 @@ def type_ok(value: object, name: str) -> bool:
     return False
 
 
-def _check_questions(args: dict) -> str:
-    """The asker's own validator: the payload has to be one it can show."""
+def _check_questions(args: dict, workspace: Path | None) -> str:
+    """The asker's own validator: the payload has to be one it can show.
+
+    The workspace is part of every check's signature; this one needs none of it.
+    """
     questions, error = normalize_questions(args.get("questions"))
     return "" if questions is not None else error
 
 
-_CHECKS = {"questions": _check_questions}
+def _check_unique(args: dict, workspace: Path | None) -> str:
+    """The editor's own rule: ``edit_file`` has to accept this payload.
+
+    A two-line body snippet can be the right text and still match twice, and a
+    snippet the file spells differently matches not at all, so the real
+    ``edit_file`` answers "old_string matched 2 times" or "old_string not
+    found". ``plan_edit`` is that rule without the write, so the probe reports
+    the answer the editor would have given rather than a second copy of it.
+    """
+    if workspace is None:
+        return "error: the unique check needs a workspace"
+    plan = plan_edit(workspace, args)
+    return plan if isinstance(plan, str) else ""
+
+
+_CHECKS = {"questions": _check_questions, "unique": _check_unique}
 
 
 # ------------------------------------------------------------------- scoring
 
 
-def score(probe: Probe, completion: Completion) -> Result:
+def score(probe: Probe, completion: Completion, workspace: Path | None = None) -> Result:
     """Pass, partial, or fail, with the reasons that decided it.
 
     The agent runs every call in a round, in order, so a probe scores the wanted
@@ -279,7 +297,9 @@ def score(probe: Probe, completion: Completion) -> Result:
     forbidden call beside it is a partial: that call ran too, and it cost a round
     the probe did not ask for. ``pass`` is the wanted call with every check met,
     ``partial`` is the wanted call with a check that did not hold, and ``fail`` is
-    anything else: no call, another tool, or arguments that are not JSON.
+    anything else: no call, another tool, or arguments that are not JSON. A
+    ``check`` sees the workspace, because the unique check holds the payload to
+    the file the seed describes.
     """
     calls = [call for call in completion.tool_calls if isinstance(call, dict)]
     usage = parse_usage(completion.usage)
@@ -330,7 +350,10 @@ def score(probe: Probe, completion: Completion) -> Result:
         elif not type_ok(args[key], kind):
             result.problems.append(f"{key} is not {kind}")
     if probe.check:
-        error = _CHECKS[probe.check](args)
+        try:
+            error = _CHECKS[probe.check](args, workspace)
+        except Exception as exc:  # a check must never take the whole run down
+            error = f"error: check {probe.check} raised {type(exc).__name__}: {exc}"
         if error:
             result.problems.append(error)
     if not result.problems:
@@ -352,12 +375,18 @@ def _name(call: dict) -> str:
     return name if isinstance(name, str) else ""
 
 
-def run_probe(client: Client, probe: Probe, schemas: list[dict], catalog: SkillCatalog) -> Result:
+def run_probe(
+    client: Client,
+    probe: Probe,
+    schemas: list[dict],
+    catalog: SkillCatalog,
+    workspace: Path | None = None,
+) -> Result:
     """Send one turn and score the round that comes back."""
     started = time.perf_counter()
     completion = client.complete(build_messages(probe, catalog), schemas, _QUIET)
     ms = (time.perf_counter() - started) * 1000
-    result = score(probe, completion)
+    result = score(probe, completion, workspace)
     result.ms = ms
     return result
 
@@ -556,7 +585,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--config", default=None, metavar="PATH",
                         help="settings file the page writes (default: the user's config directory)")
     parser.add_argument("--workspace", default=None, metavar="DIR",
-                        help="the workspace whose skills go in the system prompt (default: this repository)")
+                        help="the workspace whose skills go in the system prompt "
+                             "(default: bench/workspace, the fixture the probes describe)")
     parser.add_argument("--only", action="append", default=None, metavar="WORD",
                         help="keep the probes whose id contains this word; repeatable")
     parser.add_argument("--out", default=None, metavar="PATH",
@@ -608,7 +638,7 @@ def main(argv: list[str] | None = None) -> int:
     results: list[Result] = []
     for probe in probes:
         try:
-            results.append(run_probe(client, probe, schemas, catalog))
+            results.append(run_probe(client, probe, schemas, catalog, workspace))
         except ChatError as exc:
             sys.stderr.write(f"{probe.id}: {exc}\n")
             return 1

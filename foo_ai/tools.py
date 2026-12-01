@@ -613,6 +613,60 @@ def _unified(old_lines: list[str], new_lines: list[str], posix_path: str) -> str
     return "\n".join(diff)
 
 
+def _inside(workspace: Path, raw: object) -> Path | str:
+    """The path inside the workspace, or the answer that names the escape."""
+    original = raw if isinstance(raw, str) else ""
+    stripped = original.strip()
+    relative = stripped if stripped else "."
+    candidate = (workspace / relative).resolve()
+    try:
+        candidate.relative_to(workspace)
+    except ValueError:
+        return f"error: path escapes the workspace: {original}"
+    return candidate
+
+
+def plan_edit(workspace: Path, args: dict) -> tuple[Path, str, str, str] | str:
+    """What ``edit_file`` would write, or the answer it gives instead.
+
+    The editor's rule is written once, here: the file, its text, the
+    ``old_string`` as the file spells it, and the ``new_string``. A string is
+    the error ``edit_file`` returns instead of editing, so a caller that must
+    not write — the bench's ``unique`` check — reports the answer the editor
+    would have given, down to a path outside the workspace and a file that is
+    not there. A CRLF file and an ``old_string`` written with LF are the same
+    edit, so a count of zero for the LF text is not yet a miss.
+    """
+    root = workspace.resolve()
+    resolved = _inside(root, args.get("path", ""))
+    if isinstance(resolved, str):
+        return resolved
+    if not resolved.is_file():
+        return f"error: not a file: {_final_name(args.get('path', ''), resolved)}"
+    old = args.get("old_string")
+    if not isinstance(old, str) or old == "":
+        return "error: old_string is required"
+    if "new_string" not in args:
+        return "error: new_string is required"
+    new = args["new_string"]
+    if not isinstance(new, str):
+        return "error: new_string must be a string"
+    if old == new:
+        return "error: old_string and new_string are the same"
+    with resolved.open("r", encoding="utf-8", newline="") as handle:
+        text = handle.read()
+    count = text.count(old)
+    if count == 0 and "\r\n" in text and "\n" in old and "\r" not in old:
+        old = old.replace("\n", "\r\n")
+        new = new.replace("\n", "\r\n")
+        count = text.count(old)
+    if count == 0:
+        return "error: old_string not found"
+    if count > 1:
+        return f"error: old_string matched {count} times; add surrounding context"
+    return resolved, text, old, new
+
+
 class Toolbox:
     def __init__(self, workspace: Path, confirm, mcp=None, skills=None, asker=None, decisions=None):
         self.workspace = workspace.resolve()
@@ -669,15 +723,7 @@ class Toolbox:
         return cap_result(result)
 
     def _resolve(self, raw: object) -> Path | str:
-        original = raw if isinstance(raw, str) else ""
-        stripped = original.strip()
-        relative = stripped if stripped else "."
-        candidate = (self.workspace / relative).resolve()
-        try:
-            candidate.relative_to(self.workspace)
-        except ValueError:
-            return f"error: path escapes the workspace: {original}"
-        return candidate
+        return _inside(self.workspace, raw)
 
     def _read_file(self, raw: object) -> str:
         args = parse_arguments(raw)
@@ -817,32 +863,10 @@ class Toolbox:
         args = parse_arguments(raw)
         if isinstance(args, str):
             return args
-        resolved = self._resolve(args.get("path", ""))
-        if isinstance(resolved, str):
-            return resolved
-        if not resolved.is_file():
-            return f"error: not a file: {_final_name(args.get('path', ''), resolved)}"
-        old = args.get("old_string")
-        if not isinstance(old, str) or old == "":
-            return "error: old_string is required"
-        if "new_string" not in args:
-            return "error: new_string is required"
-        new = args["new_string"]
-        if not isinstance(new, str):
-            return "error: new_string must be a string"
-        if old == new:
-            return "error: old_string and new_string are the same"
-        with resolved.open("r", encoding="utf-8", newline="") as handle:
-            text = handle.read()
-        count = text.count(old)
-        if count == 0 and "\r\n" in text and "\n" in old and "\r" not in old:
-            old = old.replace("\n", "\r\n")
-            new = new.replace("\n", "\r\n")
-            count = text.count(old)
-        if count == 0:
-            return "error: old_string not found"
-        if count > 1:
-            return f"error: old_string matched {count} times; add surrounding context"
+        plan = plan_edit(self.workspace, args)
+        if isinstance(plan, str):
+            return plan
+        resolved, text, old, new = plan
         updated = text.replace(old, new, 1)
         with resolved.open("w", encoding="utf-8", newline="") as handle:
             handle.write(updated)

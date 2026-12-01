@@ -3,8 +3,9 @@
 The model is measured against the tool schemas this program actually sends. One
 round per probe: the real system prompt, the real `Toolbox.schemas()`, the user
 turn, the calls a probe seeds to stand in for the context phase, and the tool
-call that comes back. No agent loop, and no tool is executed, so the fixture
-under `bench/workspace` is only there to make the seeded results true.
+call that comes back. No agent loop, and no tool is executed: `bench/workspace`
+makes the seeded results true, and the `unique` check reads it to answer the
+edit probes.
 
 This is the middle tier of the measurement plan. A generic tool benchmark
 answers "is this model good at tool calls" against its own schemas; the agent
@@ -89,7 +90,10 @@ and `object`, and a boolean is not an integer.
 
 `expect.check` is how a probe holds a payload to the shape the program can use,
 not just its JSON type. `questions` runs `normalize_questions`, the asker's own
-validator, so the ask probe fails on a question with no header or one option.
+validator, so the ask probe is a `partial` on a question with no header or one
+option. `unique` runs `plan_edit`, the editor's own rule without the write, so
+an edit probe is a `partial` on a snippet that matches twice or not at all — the
+mistake no matcher can see, and the answer `edit_file` would have given.
 
 Write regular expressions in TOML literal strings (`'...'`), so the backslashes
 arrive as written. Write a `result` as `"""\` … `\"""` so the text is exact: the
@@ -150,7 +154,8 @@ not a regression.
 ## What it does not measure
 
 - A tool is never executed, so nothing here says whether a call would have
-  worked, only that the arguments would be accepted.
+  worked. The `unique` check reads the file an edit names and reports what
+  `edit_file` would answer, but the edit itself never runs.
 - One round after the seeded history. A model that wants more context than the
   seed carries shows up as a fail on the probe that wanted the action, and the
   fix is a longer seed, not a longer probe. The agent loop is the other tier.

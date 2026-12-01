@@ -23,6 +23,7 @@ result = """\
 [expect]
 tool = "edit_file"
 forbid = ["write_file", "read_file"]
+check = "unique"
 
 [expect.args]
 path = "src/app.py"

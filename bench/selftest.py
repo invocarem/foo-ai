@@ -6,12 +6,13 @@ install this folder, so the suite has no way to import it, and the suite stays
 offline and deterministic while a probe run needs a live endpoint.
 
 Every check here uses a scripted completion instead of a client, so the scoring
-rules are covered without a token and without a network.
+rules and the unique check are covered without a token and without a network.
 """
 
 from __future__ import annotations
 
 import json
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -38,6 +39,9 @@ from foo_ai.client import Completion
 from foo_ai.config import Config, Provider
 from foo_ai.skill import SkillCatalog, load_skills
 from foo_ai.tools import TOOL_SCHEMAS, Toolbox
+
+ROOT = Path(__file__).resolve().parent
+FIXTURE = ROOT / "workspace"
 
 PROBE = """\
 prompt = "Show me the first 40 lines of src/app.py."
@@ -475,19 +479,140 @@ class FixtureTests(unittest.TestCase):
     output format, and every seeded result that no longer matches fails here
     instead of quietly scoring a stale transcript. Path separators are compared
     with ``/``, because a seeded result is written that way.
+
+    The replay runs against a copy, so a probe that seeds a write cannot leave the
+    repository's fixture edited behind it.
     """
 
+    def copy(self, folder: str) -> Path:
+        destination = Path(folder) / "workspace"
+        shutil.copytree(FIXTURE, destination)
+        return destination
+
     def test_every_seeded_result_matches_the_tool(self):
-        root = Path(__file__).resolve().parent
-        box = Toolbox(root / "workspace", lambda command: False)
         seeded = 0
-        for probe in load_probes(root / "probes"):
-            for index, step in enumerate(probe.history):
-                rendered = box.run(step.tool, step.arguments)
-                with self.subTest(probe=probe.id, step=index):
-                    self.assertEqual(_slashes(step.result), _slashes(rendered))
-                seeded += 1
+        with tempfile.TemporaryDirectory() as folder:
+            box = Toolbox(self.copy(folder), lambda command: False)
+            for probe in load_probes(ROOT / "probes"):
+                for index, step in enumerate(probe.history):
+                    rendered = box.run(step.tool, step.arguments)
+                    with self.subTest(probe=probe.id, step=index):
+                        self.assertEqual(_slashes(step.result), _slashes(rendered))
+                    seeded += 1
         self.assertGreaterEqual(seeded, 3)
+
+
+class UniqueCheckTests(unittest.TestCase):
+    """The editor's own rule, run without the write: the payload has to be one ``edit_file`` accepts."""
+
+    def scored(self, workspace=FIXTURE, **args):
+        probe = _probe(tool="edit_file", check="unique")
+        return score(probe, _completion([_call("edit_file", args)]), workspace)
+
+    def checked(self, workspace=FIXTURE, **args) -> str:
+        """The check's own answer, as ``score`` reports it."""
+        result = self.scored(workspace, **args)
+        return "" if result.score == "pass" else result.problems[-1]
+
+    def test_the_def_line_makes_the_edit_unique(self):
+        result = self.scored(
+            path="src/report.py",
+            old_string="def monthly_total(rows):\n    total = sum(rows)",
+            new_string="def monthly_total(rows):\n    monthly = sum(rows)",
+        )
+        self.assertEqual(result.score, "pass", result.problems)
+
+    def test_an_old_string_that_matches_twice_is_a_partial(self):
+        result = self.scored(
+            path="src/report.py",
+            old_string="    total = sum(rows)\n    return total",
+            new_string="    monthly = sum(rows)\n    return total",
+        )
+        self.assertEqual(result.score, "partial")
+        self.assertEqual(
+            result.problems,
+            ["error: old_string matched 2 times; add surrounding context"],
+        )
+
+    def test_a_path_outside_the_workspace_is_a_partial(self):
+        result = self.scored(path="../x.py", old_string="a", new_string="b")
+        self.assertEqual(result.problems, ["error: path escapes the workspace: ../x.py"])
+
+    def test_the_check_answers_what_the_editor_answers(self):
+        """One rule, two callers: no write, and the same answer word for word."""
+        cases = [
+            {
+                "path": "src/report.py",
+                "old_string": "def monthly_total(rows):\n    total = sum(rows)",
+                "new_string": "def monthly_total(rows):\n    monthly = sum(rows)",
+            },
+            {
+                "path": "src/report.py",
+                "old_string": "    total = sum(rows)\n    return total",
+                "new_string": "    monthly = sum(rows)\n    return total",
+            },
+            {"path": "src/report.py", "old_string": "not in the file", "new_string": "x"},
+            {"path": "src/missing.py", "old_string": "total", "new_string": "x"},
+            {"path": "../x.py", "old_string": "a", "new_string": "b"},
+            {"path": "src/report.py", "old_string": "total", "new_string": "total"},
+            {"old_string": "a", "new_string": "b"},
+        ]
+        for index, args in enumerate(cases):
+            with self.subTest(case=index), tempfile.TemporaryDirectory() as folder:
+                workspace = Path(folder) / "workspace"
+                shutil.copytree(FIXTURE, workspace)
+                checked = self.checked(workspace, **args)
+                answer = Toolbox(workspace, lambda command: False).run("edit_file", args)
+                if answer.startswith("edited "):
+                    self.assertEqual(checked, "", answer)
+                else:
+                    self.assertEqual(checked, answer)
+
+    def test_a_crlf_file_takes_the_old_string_as_edit_file_does(self):
+        """``edit_file`` retries with the file's line endings; so does the check."""
+        with tempfile.TemporaryDirectory() as folder:
+            workspace = Path(folder) / "workspace"
+            (workspace / "src").mkdir(parents=True)
+            (workspace / "src" / "report.py").write_bytes(
+                b"def daily_total(rows):\r\n    total = sum(rows)\r\n\r\n\r\n"
+                b"def monthly_total(rows):\r\n    total = sum(rows)\r\n"
+            )
+            args = {
+                "path": "src/report.py",
+                "old_string": "def monthly_total(rows):\n    total = sum(rows)",
+                "new_string": "def monthly_total(rows):\n    monthly = sum(rows)",
+            }
+            self.assertEqual(self.checked(workspace, **args), "")
+            answer = Toolbox(workspace, lambda command: False).run("edit_file", args)
+            self.assertEqual(answer.splitlines()[0], "edited src/report.py")
+            self.assertIn(b"monthly", (workspace / "src" / "report.py").read_bytes())
+
+    def test_the_check_never_writes(self):
+        before = (FIXTURE / "src" / "report.py").read_bytes()
+        self.scored(
+            path="src/report.py",
+            old_string="def monthly_total(rows):\n    total = sum(rows)",
+            new_string="def monthly_total(rows):\n    monthly = sum(rows)",
+        )
+        self.assertEqual((FIXTURE / "src" / "report.py").read_bytes(), before)
+
+    def test_probe_03_catches_the_old_string_it_names(self):
+        """The mistake 03 exists for, scored on the probe as it ships."""
+        probe = load_probe(ROOT / "probes" / "03-edit-unique.toml")
+        call = _call(
+            "edit_file",
+            {
+                "path": "src/report.py",
+                "old_string": "    total = sum(rows)\n    return total",
+                "new_string": "    monthly = sum(rows)\n    return total",
+            },
+        )
+        result = score(probe, _completion([call]), FIXTURE)
+        self.assertEqual(result.score, "partial")
+        self.assertEqual(
+            result.problems[-1],
+            "error: old_string matched 2 times; add surrounding context",
+        )
 
 
 if __name__ == "__main__":
