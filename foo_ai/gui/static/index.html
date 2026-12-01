@@ -161,7 +161,8 @@
           <section class="sheet-pane">
             <h3>Provider</h3>
             <p class="sheet-note">What a request sends. <b>Save provider</b> writes it to
-              <span class="mono" id="settings-file">–</span> and switches to it.</p>
+              <span class="mono" id="settings-file">–</span> and switches to it; closing the
+              sheet keeps an edit the same way.</p>
             <label class="sheet-field tight"><span>name</span>
               <input id="settings-provider" type="text" readonly>
             </label>
@@ -208,7 +209,8 @@
           </section>
         </div>
         <footer class="sheet-foot">
-          <button class="ghost" id="settings-cancel" type="button">Close</button>
+          <button class="ghost" id="settings-cancel" type="button">Cancel</button>
+          <button class="primary" id="settings-save-close" type="button">Save &amp; close</button>
         </footer>
       </form>
     </section>

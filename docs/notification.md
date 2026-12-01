@@ -107,8 +107,14 @@ A failure does not fail the request. The activity pane gets one `notice`:
 | Failure | Notice |
 | --- | --- |
 | HTTP status, including a redirect | `notification failed: HTTP <code>` |
+| The certificate could not be verified | `notification failed: the notification server's certificate could not be verified` |
 | The connection, the timeout, or any other socket error | `notification failed: the notification server did not answer` |
 | Any other error from the send | `notification failed` |
+
+The POST verifies the server with Python's certificate store. An interpreter
+that ships no store of its own, which the python.org framework build on macOS
+does not, falls back to the platform bundle (`/etc/ssl/cert.pem`, or the
+distribution's `ca-certificates.crt`), so the handshake is checked either way.
 
 The notice does not contain the topic. A successful send writes nothing in
 the transcript or the activity pane. The test's failure is the JSON error on
@@ -120,8 +126,10 @@ Settings gains a **Notification** block under the provider: a `notify me`
 checkbox, the topic, `Save notification`, and `Send test`. The topic field's
 placeholder is `leave blank to make one`. Saving with the field blank makes a
 three-word topic and shows it in the field, so it can be typed into the app.
-`Enter` in the topic field saves it. `Close` writes nothing. The block can be
-saved while a request runs. The turn options in the stage head are unchanged.
+`Enter` in the topic field saves it, and closing the sheet writes the block
+when it changed, as it does for the provider. `Cancel` writes nothing. The block
+can be saved while a request runs. The turn options in the stage head are
+unchanged.
 
 ## The HTTP API
 

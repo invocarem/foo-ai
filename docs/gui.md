@@ -95,11 +95,13 @@ collapse the side panes, and `Esc` dismisses a question or closes a sheet.
 skill runs as `/name arguments`. Any other line, including one that begins with
 `/`, is a user message, as in the CLI.
 
-Settings is a sheet for the provider the page is on. **Provider** edits
-its name, base URL, model, context window, and API key. `Save provider` writes
-that provider to the settings file named in the section, switches to it, and
-closes the sheet; `Enter` in one of its fields does the same. `Close` dismisses
-the sheet without writing. When that
+Settings is a sheet for the provider the page is on. **Provider** shows its
+name and edits its base URL, model, context window, and API key. `Save provider`
+writes that provider to the settings file named in the section, switches to it,
+and closes the sheet; `Enter` in one of its fields does the same. `Save & close`,
+the close button, the scrim, and `Esc` write a block that changed and then
+close, so a field typed and closed is kept the same way the notification block
+is; `Cancel` closes the sheet without writing. When that
 provider's table has no `extra_body`, the save also writes the one the request
 already sends, so `home` keeps this block in the file:
 

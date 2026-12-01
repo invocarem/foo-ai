@@ -7,6 +7,7 @@ import io
 import json
 import os
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -35,6 +36,7 @@ from foo_ai.gui.notify import (
     NotifyError,
     _RefuseRedirect,
     compose,
+    https_context,
     one_line,
     post_ntfy,
     question_text,
@@ -359,10 +361,16 @@ class GuiServerTests(unittest.TestCase):
         self.assertIn(b"/api/events", body)
         self.assertIn(b"/api/notify", body)
         self.assertIn(b"event.usage", body)
+        # Closing the sheet writes a block that changed, so the footer wires
+        # the save-and-close button next to the one that drops the edits.
+        self.assertIn(b"settings-save-close", body)
+        self.assertIn(b"cancelSettings", body)
         status, body = request(self.base, "/")
         self.assertEqual(status, 200)
         self.assertIn(b"Notification", body)
         self.assertIn(b"ntfy.sh", body)
+        self.assertIn(b'id="settings-save-close"', body)
+        self.assertIn(b'id="settings-cancel"', body)
         status, body = request(self.base, "/favicon.svg")
         self.assertEqual(status, 200)
         self.assertIn(b"<svg", body)
@@ -1678,6 +1686,24 @@ class GuiCommandLineTests(unittest.TestCase):
                     proc.kill()
                     proc.communicate()
 
+class _FakeStore:
+    """A stand-in SSL context: only the bundles it is given are loadable."""
+
+    def __init__(self, *, present=(), cas=0):
+        self.present = set(present)
+        self.cas = cas
+        self.loaded = []
+
+    def cert_store_stats(self):
+        return {"x509": self.cas, "crl": 0, "x509_ca": self.cas}
+
+    def load_verify_locations(self, cafile):
+        if cafile not in self.present:
+            raise FileNotFoundError(cafile)
+        self.cas = 7
+        self.loaded.append(cafile)
+
+
 class NotifyMessageTests(unittest.TestCase):
     """The message shape and the topic, with no server and no ntfy.sh."""
 
@@ -1789,6 +1815,42 @@ class NotifyMessageTests(unittest.TestCase):
                 None, None, 302, "Found", {}, "https://evil.example/foo-secret"
             )
         self.assertEqual(str(caught.exception), "HTTP 302")
+        self.assertNotIn("foo-secret", str(caught.exception))
+
+    def test_an_empty_store_falls_back_to_a_platform_bundle(self):
+        store = _FakeStore(present={"/second/ca.pem"})
+        with mock.patch("foo_ai.gui.notify._context", None), mock.patch(
+            "foo_ai.gui.notify._CA_BUNDLES", ("/first/ca.pem", "/second/ca.pem")
+        ), mock.patch("foo_ai.gui.notify.ssl.create_default_context", return_value=store):
+            context = https_context()
+            again = https_context()
+        self.assertIs(context, store)
+        self.assertIs(again, store)
+        self.assertEqual(store.loaded, ["/second/ca.pem"])
+        self.assertEqual(store.cert_store_stats()["x509_ca"], 7)
+
+    def test_a_build_with_its_own_store_keeps_it(self):
+        store = _FakeStore(present={"/first/ca.pem"}, cas=120)
+        with mock.patch("foo_ai.gui.notify._context", None), mock.patch(
+            "foo_ai.gui.notify._CA_BUNDLES", ("/first/ca.pem",)
+        ), mock.patch("foo_ai.gui.notify.ssl.create_default_context", return_value=store):
+            context = https_context()
+        self.assertIs(context, store)
+        self.assertEqual(store.loaded, [])
+        self.assertEqual(store.cert_store_stats()["x509_ca"], 120)
+
+    def test_a_certificate_failure_is_named(self):
+        opener = mock.Mock()
+        opener.open.side_effect = urllib.error.URLError(
+            ssl.SSLCertVerificationError(1, "certificate verify failed")
+        )
+        with mock.patch("foo_ai.gui.notify.urllib.request.build_opener", return_value=opener):
+            with self.assertRaises(NotifyError) as caught:
+                post_ntfy("foo-secret", "Foo AI", "hello", "white_check_mark")
+        self.assertEqual(
+            str(caught.exception),
+            "the notification server's certificate could not be verified",
+        )
         self.assertNotIn("foo-secret", str(caught.exception))
 
 
