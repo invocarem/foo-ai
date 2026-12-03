@@ -296,11 +296,15 @@ The CLI confirms the command before the process starts. Print a newline, `$ `, a
 | Condition | Result |
 | --- | --- |
 | `--yes` | Run it. Do not read stdin. |
+| `a` or `all` earlier in this request | Run it. Do not read stdin. |
 | Standard input is not a terminal | Print `Skipped: pass --yes to run shell commands.` and do not run it. |
 | The user types `y` or `yes` | Run it. Compare after strip and lower-case, so `Y` and `YES` count. |
+| The user types `a` or `all` | Run it, and every later shell command in this request without asking. Print `Auto-approve on for the rest of this request.` Compare after strip and lower-case, so `A` and `ALL` count. |
 | Any other answer, or EOF | Do not run it. EOF also prints a newline. |
 
-The prompt is `[y/N] `. A refusal returns `error: command not approved` from the tool. The skip line, when it applies, is printed in addition to that tool error. The `← shell (N chars)` line still follows unless `--verbose` prints the error text.
+The prompt is `[y/N/a] `. A refusal returns `error: command not approved` from the tool. The skip line, when it applies, is printed in addition to that tool error. The `← shell (N chars)` line still follows unless `--verbose` prints the error text.
+
+An `a` or `all` answer belongs to the current request only. The next user message or slash command, and `/reset`, ask again, and the answer is not stored. It approves shell commands, not `ask` questions, and it does not change the meaning of `--yes`.
 
 A confirmed command runs through the system shell: `shell=True`, one command string, not a split argument list. On Windows the shell is `cmd.exe`. On POSIX it is `/bin/sh`. The working directory is the workspace. The environment is a copy of the current process environment. Standard input is inherited. Standard output and standard error are captured, not streamed. Decode with the platform's preferred encoding and strict errors. A decode error becomes `error: ` plus that exception.
 

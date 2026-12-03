@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT))
 
 from foo_ai import __version__
 from foo_ai.agent import Agent
-from foo_ai.cli import build_parser, main
+from foo_ai.cli import Confirmer, build_parser, main
 from foo_ai.client import ChatError, Client, Completion, _normalize_calls
 from foo_ai.config import (
     ConfigError,
@@ -2086,6 +2086,93 @@ class McpTests(unittest.TestCase):
             render_tool_result({"content": [{"type": "resource", "resource": {"uri": "file://a"}}]}),
             "[resource file://a]",
         )
+
+
+class CliConfirmationTests(unittest.TestCase):
+    class Tty(io.StringIO):
+        def isatty(self) -> bool:
+            return True
+
+    def test_a_approves_the_rest_of_the_request(self):
+        stdin = self.Tty("a\nn\n")
+        stdout = io.StringIO()
+        confirm = Confirmer(False, stdin, stdout)
+        self.assertTrue(confirm("one"))
+        self.assertTrue(confirm("two"))
+        confirm.reset()
+        self.assertFalse(confirm("three"))
+        output = stdout.getvalue()
+        self.assertIn("\n$ one\n[y/N/a] ", output)
+        self.assertEqual(output.count("[y/N/a]"), 2)
+        self.assertEqual(output.count("Auto-approve on for the rest of this request.\n"), 1)
+
+    def test_all_is_accepted_in_any_case(self):
+        stdin = self.Tty("ALL\n")
+        stdout = io.StringIO()
+        confirm = Confirmer(False, stdin, stdout)
+        self.assertTrue(confirm("one"))
+        self.assertTrue(confirm("two"))
+        self.assertEqual(stdin.tell(), len("ALL\n"))
+        self.assertEqual(stdout.getvalue().count("[y/N/a]"), 1)
+
+    def test_yes_never_reads_or_prompts(self):
+        stdin = self.Tty("")
+        stdout = io.StringIO()
+        confirm = Confirmer(True, stdin, stdout)
+        self.assertTrue(confirm("one"))
+        self.assertTrue(confirm("two"))
+        self.assertEqual(stdin.tell(), 0)
+        self.assertNotIn("[y/N/a]", stdout.getvalue())
+
+    def test_non_tty_skips_and_does_not_read(self):
+        stdin = io.StringIO("a\n")
+        stdout = io.StringIO()
+        confirm = Confirmer(False, stdin, stdout)
+        self.assertFalse(confirm("one"))
+        self.assertEqual(stdin.tell(), 0)
+        self.assertIn("Skipped: pass --yes to run shell commands.\n", stdout.getvalue())
+        self.assertNotIn("[y/N/a]", stdout.getvalue())
+
+    def test_eof_and_other_answers_deny(self):
+        for text in ("", "n\n", "maybe\n"):
+            with self.subTest(text=text):
+                stdin = self.Tty(text)
+                stdout = io.StringIO()
+                confirm = Confirmer(False, stdin, stdout)
+                self.assertFalse(confirm("one"))
+                self.assertNotIn("Auto-approve", stdout.getvalue())
+                if text == "":
+                    self.assertTrue(stdout.getvalue().endswith("[y/N/a] \n"))
+
+    def test_interactive_resets_auto_between_requests(self):
+        from types import SimpleNamespace
+        from foo_ai.cli import _interactive
+
+        class FakeAgent:
+            def __init__(self, confirm):
+                self.toolbox = SimpleNamespace(skills={})
+                self.confirm = confirm
+                self.asked = []
+
+            def ask(self, text):
+                self.asked.append((text, self.confirm("cmd")))
+
+            def reset(self):
+                return "Conversation cleared."
+
+            def run_slash(self, command, name, arguments):
+                raise AssertionError("no slash command was sent")
+
+        stdin = self.Tty("a\nn\n")
+        stdout = io.StringIO()
+        confirm = Confirmer(False, stdin, stdout)
+        agent = FakeAgent(confirm)
+        with mock.patch("builtins.input", side_effect=["one", "two", "/exit"]):
+            with mock.patch("sys.stdout", stdout):
+                code = _interactive(agent, confirm)
+        self.assertEqual(code, 0)
+        self.assertEqual(agent.asked, [("one", True), ("two", False)])
+        self.assertEqual(stdout.getvalue().count("Auto-approve on"), 1)
 
 
 class CliIntegrationTests(unittest.TestCase):

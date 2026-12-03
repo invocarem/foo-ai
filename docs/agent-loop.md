@@ -77,6 +77,8 @@ Interactive commands, compared after strip:
 
 Anything else, including `/reset now`, is a user message. A one-shot prompt is always a user message, including when it begins with `/review`.
 
+At a shell confirmation, `a` or `all` approves that command and the rest of the current request. The next request asks again. See [Tools](tools.md).
+
 Exit codes:
 
 | Situation | Status |
@@ -109,6 +111,7 @@ The CLI prints stream events. It does not print `ask`'s return value a second ti
 | Reasoning | Standard error, each chunk, only with `--show-thinking`. |
 | `\n→ {tool name}` | Standard output when the first non-empty name fragment for that tool call arrives. If `--show-thinking`, print a newline on standard error first. The executed name is the full concatenation, which can be longer than this line when the server splits the name. |
 | Shell confirmation | Standard output, from the CLI, before the tool result. See [Tools](tools.md). |
+| `Auto-approve on for the rest of this request.` | Standard output when `a` or `all` answers a shell confirmation. See [Tools](tools.md). |
 | `ask` choices | Standard output, from the CLI, before the tool result, only when stdin is a terminal. See [Tools](tools.md). |
 | Task list | Standard output, when `todo_write` succeeds and when a clear drops a non-empty list. See [Tools](tools.md). |
 | Result of `edit_file` and `write_file` | Standard output, always. |

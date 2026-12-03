@@ -114,12 +114,13 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Foo AI · {config.provider.name} · {config.provider.model}", flush=True)
         for line in mcp_lines:
             print(line, flush=True)
+        confirmer = Confirmer(args.yes)
         agent = Agent(
             provider=config.provider,
             session=session,
             toolbox=Toolbox(
                 workspace,
-                _confirmer(args.yes),
+                confirmer,
                 pool,
                 skills,
                 asker=make_asker(),
@@ -136,7 +137,7 @@ def main(argv: list[str] | None = None) -> int:
         banner = skills_banner(skills)
         if banner:
             print(banner, flush=True)
-        return _interactive(agent)
+        return _interactive(agent, confirmer)
     finally:
         pool.close()
 
@@ -227,26 +228,43 @@ def _parse_choice(line: str, count: int, multi: bool) -> tuple[list[int], str | 
     return numbers, None, None
 
 
-def _confirmer(yes: bool):
-    def confirm(command: str) -> bool:
-        sys.stdout.write(f"\n$ {command}")
-        sys.stdout.flush()
-        if yes:
-            return True
-        if not sys.stdin.isatty():
-            sys.stdout.write("\nSkipped: pass --yes to run shell commands.\n")
-            sys.stdout.flush()
-            return False
-        sys.stdout.write("\n[y/N] ")
-        sys.stdout.flush()
-        answer = sys.stdin.readline()
-        if answer == "":
-            sys.stdout.write("\n")
-            sys.stdout.flush()
-            return False
-        return answer.strip().lower() in {"y", "yes"}
+class Confirmer:
+    """Ask before a shell command; ``a`` approves the rest of the request."""
 
-    return confirm
+    def __init__(self, yes: bool, stdin=None, stdout=None):
+        self.yes = yes
+        self.auto = False
+        self.stdin = sys.stdin if stdin is None else stdin
+        self.stdout = sys.stdout if stdout is None else stdout
+
+    def reset(self) -> None:
+        """Forget an ``a`` answer at the start of a new request."""
+        self.auto = False
+
+    def __call__(self, command: str) -> bool:
+        out = self.stdout
+        out.write(f"\n$ {command}")
+        out.flush()
+        if self.yes or self.auto:
+            return True
+        if not self.stdin.isatty():
+            out.write("\nSkipped: pass --yes to run shell commands.\n")
+            out.flush()
+            return False
+        out.write("\n[y/N/a] ")
+        out.flush()
+        answer = self.stdin.readline()
+        if answer == "":
+            out.write("\n")
+            out.flush()
+            return False
+        answer = answer.strip().lower()
+        if answer in {"a", "all"}:
+            self.auto = True
+            out.write("Auto-approve on for the rest of this request.\n")
+            out.flush()
+            return True
+        return answer in {"y", "yes"}
 
 
 def _one_shot(agent: Agent, text: str) -> int:
@@ -267,7 +285,7 @@ def _one_shot(agent: Agent, text: str) -> int:
     return 0
 
 
-def _interactive(agent: Agent) -> int:
+def _interactive(agent: Agent, confirmer: Confirmer) -> int:
     while True:
         try:
             line = input("\n> ")
@@ -284,6 +302,7 @@ def _interactive(agent: Agent) -> int:
             continue
         if command in {"/exit", "/quit"}:
             return 0
+        confirmer.reset()
         if command == "/reset":
             print(agent.reset(), flush=True)
             continue
