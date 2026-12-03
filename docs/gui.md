@@ -21,6 +21,19 @@ and opens that address in a browser. `--no-browser` skips the browser, which is
 what the desktop shell uses. After `pip install -e .`, `foo-ai-desktop` is the
 same command.
 
+A second launch does not start another server. The settings directory holds
+one lock for the life of the process, and the operating system releases it
+when that process exits. The second command prints
+
+```text
+Foo AI is already serving this machine at http://127.0.0.1:8765/
+```
+
+and opens that page. With `--no-browser` it prints the same line and exits 1,
+so a caller waiting for its own `foo-ai-desktop:` line does not wait for a
+server that will not start. `FOO_AI_CONFIG_DIR` names the directory the lock
+lives in. A different directory is a different server.
+
 ## Flags
 
 | Flag | Effect |

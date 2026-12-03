@@ -19,6 +19,9 @@ Serve a named workspace on a chosen port, without opening a browser::
 
 The desktop shell in ``desktop/`` starts this command, waits for the
 ``foo-ai-desktop:`` line, and shows the URL it printed.
+
+A second process does not start another server. The settings directory holds
+one lock, and the operating system releases it when the process exits.
 """
 
 from __future__ import annotations
@@ -365,6 +368,105 @@ def make_server(hub: Hub, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT) ->
     return GuiServer((host, port), hub)
 
 
+class GuiLock:
+    """One page server for a settings directory.
+
+    The lock file stays open for the life of the server. The operating system
+    releases it when the process exits, including a crash, so a second launch
+    is refused only while this one is actually running. The URL is a second
+    file, written while the lock is held and removed before the lock is
+    released, so a reader trusts it only for a live server.
+    """
+
+    def __init__(self, directory: Path):
+        self.directory = Path(directory)
+        self._handle = None
+
+    def acquire(self) -> str | None:
+        """Hold the lock, or return the URL of the server that already holds it.
+
+        An empty string means another launch holds the lock and has not
+        published its URL yet.
+        """
+        self.directory.mkdir(parents=True, exist_ok=True)
+        handle = _open_lock(self.directory / "gui.lock")
+        try:
+            _try_lock(handle)
+        except OSError:
+            handle.close()
+            return _read_served_url(self.directory)
+        self._handle = handle
+        return None
+
+    def publish(self, url: str) -> None:
+        target = self.directory / "gui.url"
+        temporary = self.directory / "gui.url.tmp"
+        temporary.write_text(url, encoding="utf-8", newline="\n")
+        temporary.replace(target)
+
+    def release(self) -> None:
+        handle = self._handle
+        self._handle = None
+        for name in ("gui.url", "gui.url.tmp"):
+            try:
+                (self.directory / name).unlink()
+            except OSError:
+                pass
+        if handle is not None:
+            handle.close()
+
+
+def _open_lock(path: Path):
+    try:
+        return path.open("r+b")
+    except FileNotFoundError:
+        return path.open("w+b")
+
+
+def _try_lock(handle) -> None:
+    """Take a non-blocking exclusive lock, or raise ``OSError`` when it is held."""
+    if os.name == "nt":
+        import msvcrt
+
+        # Windows will not lock a region past the end of an empty file, so the
+        # lock file always has one byte before the region is claimed.
+        handle.seek(0, os.SEEK_END)
+        if handle.tell() == 0:
+            handle.write(b"\0")
+            handle.flush()
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        return
+    import fcntl
+
+    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _read_served_url(directory: Path) -> str:
+    try:
+        return (directory / "gui.url").read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def refuse_extra_server(url: str, *, open_browser: bool) -> int:
+    """Leave the server already running. Exit 0 after opening its page.
+
+    ``--no-browser`` exits 1 with the same message, so a caller that is waiting
+    for its own ``foo-ai-desktop:`` line does not wait forever.
+    """
+    text = url.strip()
+    if text and open_browser:
+        webbrowser.open(text)
+        sys.stderr.write(f"Foo AI is already serving this machine at {text}\n")
+        return 0
+    if text:
+        sys.stderr.write(f"Foo AI is already serving this machine at {text}\n")
+    else:
+        sys.stderr.write("Foo AI is already serving this machine.\n")
+    return 1
+
+
 def main(argv: list[str] | None = None) -> int:
     try:
         args = build_parser().parse_args(argv)
@@ -391,6 +493,17 @@ def main(argv: list[str] | None = None) -> int:
     except ConfigError as exc:
         sys.stderr.write(f"{exc}\n")
         return 1
+    # One server per settings directory. A second launch, including one the
+    # desktop shell starts while this command is already up, leaves this one
+    # running instead of binding another port.
+    lock = GuiLock(user_config_path().parent)
+    try:
+        existing = lock.acquire()
+    except OSError as exc:
+        sys.stderr.write(f"cannot lock the page server: {exc}\n")
+        return 1
+    if existing is not None:
+        return refuse_extra_server(existing, open_browser=not args.no_browser)
     hub = Hub(
         workspace,
         provider=args.provider,
@@ -401,37 +514,41 @@ def main(argv: list[str] | None = None) -> int:
         read_timeout=None if args.read_timeout == 0 else args.read_timeout,
         user_config=user_config,
     )
+    server = None
     try:
-        hub.start()
-    except ConfigError as exc:
-        sys.stderr.write(f"{exc}\n")
-        return 1
-    except OSError as exc:
-        sys.stderr.write(f"cannot read the workspace: {exc}\n")
-        return 1
-    if args.host not in _LOOPBACK:
-        sys.stderr.write(
-            f"warning: {args.host} serves the page off the loopback interface, "
-            "and it has no password\n"
-        )
-    try:
-        server = make_server(hub, args.host, args.port)
-    except OSError as exc:
-        sys.stderr.write(f"cannot listen on {args.host}:{args.port}: {exc}\n")
-        hub.close()
-        return 1
-    host, port = server.server_address[0], server.server_address[1]
-    url = f"http://{args.host}:{port}/"
-    print(f"{ANNOUNCE} {url}", flush=True)
-    if not args.no_browser:
-        threading.Timer(0.6, webbrowser.open, args=(url,)).start()
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        sys.stderr.write("\n")
+        try:
+            hub.start()
+        except ConfigError as exc:
+            sys.stderr.write(f"{exc}\n")
+            return 1
+        except OSError as exc:
+            sys.stderr.write(f"cannot read the workspace: {exc}\n")
+            return 1
+        if args.host not in _LOOPBACK:
+            sys.stderr.write(
+                f"warning: {args.host} serves the page off the loopback interface, "
+                "and it has no password\n"
+            )
+        try:
+            server = make_server(hub, args.host, args.port)
+        except OSError as exc:
+            sys.stderr.write(f"cannot listen on {args.host}:{args.port}: {exc}\n")
+            return 1
+        port = server.server_address[1]
+        url = f"http://{args.host}:{port}/"
+        lock.publish(url)
+        print(f"{ANNOUNCE} {url}", flush=True)
+        if not args.no_browser:
+            threading.Timer(0.6, webbrowser.open, args=(url,)).start()
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            sys.stderr.write("\n")
     finally:
-        server.server_close()
+        if server is not None:
+            server.server_close()
         hub.close()
+        lock.release()
     return 0
 
 

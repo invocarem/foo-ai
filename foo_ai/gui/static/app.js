@@ -70,6 +70,8 @@ const state = {
 };
 
 let pollTimer = null;
+let pollBusy = false;
+let pollAgain = false;
 let toastTimer = null;
 
 /* ------------------------------------------------------------------ fetch */
@@ -601,7 +603,14 @@ function apply(data) {
     state.usage = data.usage;
     renderMeter();
   }
-  for (const event of data.events || []) handle(event);
+  // Two polls can answer the same range. Drawing both appends the answer
+  // again, so an event at or behind the cursor is already on the page.
+  for (const event of data.events || []) {
+    const seq = Number(event.seq);
+    if (Number.isFinite(seq) && seq <= state.seq) continue;
+    handle(event);
+    if (Number.isFinite(seq)) state.seq = seq;
+  }
   state.status = data.status || 'idle';
   state.seq = Math.max(state.seq, Number(data.seq) || 0);
   if (data.approval && confirmBar.hidden) showConfirm(data.approval, false);
@@ -609,15 +618,31 @@ function apply(data) {
   renderStatusFromState();
 }
 
+/* One fetch at a time. A click while one is in flight asks for one more read
+   after it lands, instead of starting a second fetch that would redraw the
+   same events. */
 async function poll() {
   pollTimer = null;
-  try {
-    const data = await fetchJson(`/api/events?after=${state.seq}`);
-    apply(data);
-  } catch (error) {
-    setStatus('bad', 'offline');
+  if (pollBusy) {
+    pollAgain = true;
+    return;
   }
-  pollTimer = setTimeout(poll, isLive() ? 200 : 900);
+  pollBusy = true;
+  try {
+    do {
+      pollAgain = false;
+      try {
+        const data = await fetchJson(`/api/events?after=${state.seq}`);
+        apply(data);
+      } catch (error) {
+        setStatus('bad', 'offline');
+        pollAgain = false;
+      }
+    } while (pollAgain);
+  } finally {
+    pollBusy = false;
+    pollTimer = setTimeout(poll, isLive() ? 200 : 900);
+  }
 }
 
 function pollNow() {

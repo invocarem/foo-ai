@@ -42,7 +42,13 @@ from foo_ai.gui.notify import (
     question_text,
     random_topic,
 )
-from foo_ai.gui.server import STATIC, build_parser, make_server, resolve_workspace
+from foo_ai.gui.server import (
+    STATIC,
+    build_parser,
+    make_server,
+    refuse_extra_server,
+    resolve_workspace,
+)
 from foo_ai.gui.words import WORDS
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -1566,6 +1572,94 @@ class GuiCommandLineTests(unittest.TestCase):
             )
         self.assertEqual(result.returncode, 1)
         self.assertIn("max_steps must be a positive integer", result.stderr)
+
+    def test_a_second_launch_opens_the_server_already_running(self):
+        stderr = io.StringIO()
+        with mock.patch("foo_ai.gui.server.webbrowser.open") as open_browser, mock.patch(
+            "sys.stderr", stderr
+        ):
+            code = refuse_extra_server("http://127.0.0.1:9/", open_browser=True)
+        self.assertEqual(code, 0)
+        open_browser.assert_called_once_with("http://127.0.0.1:9/")
+        self.assertEqual(
+            stderr.getvalue(),
+            "Foo AI is already serving this machine at http://127.0.0.1:9/\n",
+        )
+
+    def test_a_second_launch_without_a_browser_exits_one(self):
+        stderr = io.StringIO()
+        with mock.patch("foo_ai.gui.server.webbrowser.open") as open_browser, mock.patch(
+            "sys.stderr", stderr
+        ):
+            code = refuse_extra_server("http://127.0.0.1:9/", open_browser=False)
+        self.assertEqual(code, 1)
+        open_browser.assert_not_called()
+        self.assertIn("http://127.0.0.1:9/", stderr.getvalue())
+
+        stderr = io.StringIO()
+        with mock.patch("sys.stderr", stderr):
+            code = refuse_extra_server("  ", open_browser=True)
+        self.assertEqual(code, 1)
+        self.assertEqual(stderr.getvalue(), "Foo AI is already serving this machine.\n")
+
+    def test_a_second_server_leaves_the_first_one_running(self):
+        with tempfile.TemporaryDirectory() as folder:
+            first = subprocess.Popen(
+                [sys.executable, "-m", "foo_ai.gui", "--no-browser", "--port", "0"],
+                cwd=folder,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                env=clean_env(),
+            )
+            try:
+                line = first.stdout.readline()
+                self.assertTrue(line.startswith("foo-ai-desktop:"), line)
+                url = line.split(":", 1)[1].strip()
+                second = subprocess.run(
+                    [sys.executable, "-m", "foo_ai.gui", "--no-browser", "--port", "0"],
+                    cwd=folder,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    env=clean_env(),
+                    timeout=30,
+                )
+                self.assertEqual(second.returncode, 1, second.stderr)
+                self.assertEqual(
+                    second.stderr,
+                    f"Foo AI is already serving this machine at {url}\n",
+                )
+                self.assertNotIn("foo-ai-desktop:", second.stdout)
+                status, _body = request(url, "api/state")
+                self.assertEqual(status, 200)
+            finally:
+                first.terminate()
+                try:
+                    first.communicate(timeout=15)
+                except subprocess.TimeoutExpired:  # pragma: no cover - defensive
+                    first.kill()
+                    first.communicate()
+            third = subprocess.Popen(
+                [sys.executable, "-m", "foo_ai.gui", "--no-browser", "--port", "0"],
+                cwd=folder,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                env=clean_env(),
+            )
+            try:
+                again = third.stdout.readline()
+                self.assertTrue(again.startswith("foo-ai-desktop:"), again)
+            finally:
+                third.terminate()
+                try:
+                    third.communicate(timeout=15)
+                except subprocess.TimeoutExpired:  # pragma: no cover - defensive
+                    third.kill()
+                    third.communicate()
 
     def test_the_command_announces_the_url_it_serves(self):
         with tempfile.TemporaryDirectory() as folder:
