@@ -590,16 +590,23 @@ def write_provider_settings(
     _write_settings(path, data)
 
 
-_PAGE_KEYS = ("thinking", "verbose", "yes")
+_TOGGLE_KEYS = ("thinking", "verbose", "yes")
+
+# ``show-thinking`` is the flag's name, so a hand-written ``[cli]`` table may
+# spell ``thinking`` that way. The canonical key wins when both are present.
+_CLI_ALIASES = {"show-thinking": "thinking"}
 
 
-def load_page_settings(path: Path | None) -> dict[str, bool]:
-    """The page's turn options from its settings file: thinking, verbose, yes.
+def _load_toggles(
+    path: Path | None, table_name: str, aliases: dict[str, str] | None = None
+) -> dict[str, bool]:
+    """The turn options in one table of a settings file.
 
-    A missing file, or a missing ``[page]`` table, leaves them all off. Only a
-    TOML boolean counts; another value keeps the option off.
+    A missing file, or a missing table, leaves them all off. Only a TOML
+    boolean counts; another value keeps the option off. ``aliases`` maps a
+    spelling a hand-edited file may use onto the key it stands for.
     """
-    settings = {key: False for key in _PAGE_KEYS}
+    settings = {key: False for key in _TOGGLE_KEYS}
     if path is None:
         return settings
     try:
@@ -609,15 +616,34 @@ def load_page_settings(path: Path | None) -> dict[str, bool]:
     if not present:
         return settings
     data = _read_settings(path)
-    table = data.get("page")
+    table = data.get(table_name)
     if table is None:
         return settings
     if not isinstance(table, dict):
-        raise ConfigError(f"{path}: page must be a table")
-    for key in _PAGE_KEYS:
+        raise ConfigError(f"{path}: {table_name} must be a table")
+    for alias, key in (aliases or {}).items():
+        if key not in table and isinstance(table.get(alias), bool):
+            table[key] = table[alias]
+    for key in _TOGGLE_KEYS:
         if isinstance(table.get(key), bool):
             settings[key] = table[key]
     return settings
+
+
+def load_page_settings(path: Path | None) -> dict[str, bool]:
+    """The page's turn options from its settings file: thinking, verbose, yes."""
+    return _load_toggles(path, "page")
+
+
+def load_cli_settings(path: Path | None) -> dict[str, bool]:
+    """The console program's turn options from its ``[cli]`` table.
+
+    These are the values ``--show-thinking``, ``--verbose``, and ``--yes``
+    fall back to, so a saved option is on for every launch that does not name
+    its flag. A flag named on the command line wins either way, and a file
+    that spells ``show-thinking`` is read as ``thinking``.
+    """
+    return _load_toggles(path, "cli", _CLI_ALIASES)
 
 
 _TOPIC = re.compile(r"^[A-Za-z0-9_-]{1,64}$")

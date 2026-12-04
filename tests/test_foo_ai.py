@@ -29,6 +29,7 @@ from foo_ai.config import (
     Provider,
     completions_url,
     known_providers,
+    load_cli_settings,
     load_config,
     load_notify_settings,
     load_page_settings,
@@ -51,6 +52,10 @@ from foo_ai.usage import compact, format_usage_line, parse_usage
 
 ECHO_MCP = Path(__file__).with_name("echo_mcp.py")
 
+# Every launch reads its [cli] options and [notify] topic from the user's
+# settings file, so a test run keeps them out of the developer's own file.
+ISOLATED_CONFIG = tempfile.TemporaryDirectory(prefix="foo-ai-tests-")
+
 
 def clean_env(extra: dict | None = None) -> dict:
     env = os.environ.copy()
@@ -60,6 +65,7 @@ def clean_env(extra: dict | None = None) -> dict:
     env["PYTHONPATH"] = str(ROOT)
     env["PYTHONIOENCODING"] = "utf-8"
     env["PYTHONUNBUFFERED"] = "1"
+    env["FOO_AI_CONFIG_DIR"] = ISOLATED_CONFIG.name
     if extra:
         env.update(extra)
     return env
@@ -943,6 +949,62 @@ class SettingsFileTests(unittest.TestCase):
                 load_page_settings(path)
         self.assertIn(str(path), str(caught.exception))
         self.assertIn("page must be a table", str(caught.exception))
+
+    def test_the_cli_options_are_read_beside_the_page_and_kept(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "foo-ai.toml"
+            path.write_text(
+                "[cli]\nthinking = true\nverbose = false\nyes = true\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+            self.assertEqual(
+                load_cli_settings(path),
+                {"thinking": True, "verbose": False, "yes": True},
+            )
+            self.assertEqual(
+                load_page_settings(path),
+                {"thinking": False, "verbose": False, "yes": False},
+            )
+            save_page_settings(path, thinking=True, verbose=True, yes=False)
+            save_notify_settings(path, enabled=True, topic="foo-desk")
+            kept = tomllib.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(kept["cli"], {"thinking": True, "verbose": False, "yes": True})
+            self.assertEqual(
+                load_cli_settings(path),
+                {"thinking": True, "verbose": False, "yes": True},
+            )
+        self.assertEqual(
+            load_cli_settings(None), {"thinking": False, "verbose": False, "yes": False}
+        )
+
+    def test_a_cli_may_spell_show_thinking(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "foo-ai.toml"
+            path.write_text(
+                '[cli]\nshow-thinking = true\nverbose = "yes"\nyes = 1\n',
+                encoding="utf-8",
+                newline="\n",
+            )
+            self.assertEqual(
+                load_cli_settings(path),
+                {"thinking": True, "verbose": False, "yes": False},
+            )
+            path.write_text(
+                "[cli]\nthinking = false\nshow-thinking = true\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+            self.assertFalse(load_cli_settings(path)["thinking"])
+
+    def test_a_cli_that_is_not_a_table_names_the_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "foo-ai.toml"
+            path.write_text("cli = true\n", encoding="utf-8", newline="\n")
+            with self.assertRaises(ConfigError) as caught:
+                load_cli_settings(path)
+        self.assertIn(str(path), str(caught.exception))
+        self.assertIn("cli must be a table", str(caught.exception))
 
     def test_the_page_workspace_round_trips_beside_the_providers(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -2430,6 +2492,36 @@ class CliConfirmationTests(unittest.TestCase):
             self.assertEqual(toolbox.jobs_state(), [])
 
 
+class CliOptionTests(unittest.TestCase):
+    """The turn options a launch reads from [cli], and the flags that override them."""
+
+    def test_the_flags_start_unnamed(self):
+        args = build_parser().parse_args([])
+        self.assertIsNone(args.show_thinking)
+        self.assertIsNone(args.verbose)
+        self.assertIsNone(args.yes)
+
+    def test_each_option_has_a_flag_either_way(self):
+        parser = build_parser()
+        on = parser.parse_args(["--show-thinking", "--verbose", "--yes"])
+        self.assertEqual((on.show_thinking, on.verbose, on.yes), (True, True, True))
+        off = parser.parse_args(["--no-show-thinking", "--no-verbose", "--no-yes"])
+        self.assertEqual((off.show_thinking, off.verbose, off.yes), (False, False, False))
+
+    def test_naming_both_sides_of_one_option_is_an_error(self):
+        parser = build_parser()
+        for pair in (
+            ["--show-thinking", "--no-show-thinking"],
+            ["--verbose", "--no-verbose"],
+            ["--yes", "--no-yes"],
+        ):
+            with self.subTest(pair=pair):
+                with mock.patch("sys.stderr", io.StringIO()):
+                    with self.assertRaises(SystemExit) as caught:
+                        parser.parse_args(pair)
+                self.assertEqual(caught.exception.code, 2)
+
+
 class CliNotifyTests(unittest.TestCase):
     """The console program's four phone moments, and the flag that turns them on."""
 
@@ -2811,6 +2903,156 @@ class CliIntegrationTests(unittest.TestCase):
             self.assertIn("← shell (", result.stdout)
             self.assertFalse((Path(directory) / "ran.txt").exists())
             self.assertIn("skipped\n", result.stdout)
+
+    def test_cli_yes_setting_runs_the_shell_and_no_yes_overrides(self):
+        command = f"\"{sys.executable}\" -c \"open('ran.txt','w').write('x')\""
+
+        def reply(body, requests):
+            if len(requests) == 1:
+                payload = sse(
+                    json.dumps(
+                        {
+                            "choices": [
+                                {
+                                    "delta": {
+                                        "tool_calls": [
+                                            {
+                                                "index": 0,
+                                                "id": "call_0",
+                                                "function": {
+                                                    "name": "shell",
+                                                    "arguments": json.dumps({"command": command}),
+                                                },
+                                            }
+                                        ]
+                                    }
+                                }
+                            ]
+                        }
+                    )
+                )
+                return 200, "text/event-stream", payload
+            return 200, "text/event-stream", sse(
+                json.dumps({"choices": [{"delta": {"content": "ran"}}]})
+            )
+
+        def start() -> dict:
+            """A fresh server, so each run counts its own requests."""
+            server = HttpScript(reply)
+            port = server.start_and_port()
+            self.addCleanup(server.stop)
+            return {"FOO_AI_BASE_URL": f"http://127.0.0.1:{port}/v1"}
+
+        with tempfile.TemporaryDirectory() as directory:
+            settings = Path(directory) / "page.toml"
+            settings.write_text("[cli]\nyes = true\n", encoding="utf-8", newline="\n")
+            allowed = Path(directory) / "allowed"
+            allowed.mkdir()
+            ran = run_cli(["--config", str(settings), "run it"], allowed, stdin="", env=start())
+            self.assertEqual(ran.returncode, 0, ran.stderr)
+            self.assertTrue((allowed / "ran.txt").is_file())
+            self.assertIn("ran\n", ran.stdout)
+            denied = Path(directory) / "denied"
+            denied.mkdir()
+            asked = run_cli(
+                ["--config", str(settings), "--no-yes", "run it"], denied, stdin="", env=start()
+            )
+            self.assertEqual(asked.returncode, 0, asked.stderr)
+            self.assertIn("Skipped: pass --yes to run shell commands.", asked.stdout)
+            self.assertFalse((denied / "ran.txt").exists())
+
+    def test_cli_thinking_and_verbose_settings_reach_the_run(self):
+        def reply(body, requests):
+            if len(requests) == 1:
+                payload = sse(
+                    json.dumps({"choices": [{"delta": {"reasoning_content": "weigh it"}}]}),
+                    json.dumps(
+                        {
+                            "choices": [
+                                {
+                                    "delta": {
+                                        "tool_calls": [
+                                            {
+                                                "index": 0,
+                                                "id": "call_0",
+                                                "function": {
+                                                    "name": "read_file",
+                                                    "arguments": json.dumps({"path": "note.txt"}),
+                                                },
+                                            }
+                                        ]
+                                    }
+                                }
+                            ]
+                        }
+                    ),
+                )
+                return 200, "text/event-stream", payload
+            return 200, "text/event-stream", sse(
+                json.dumps({"choices": [{"delta": {"content": "read"}}]})
+            )
+
+        def start() -> dict:
+            """A fresh server, so each run counts its own requests."""
+            server = HttpScript(reply)
+            port = server.start_and_port()
+            self.addCleanup(server.stop)
+            return {"FOO_AI_BASE_URL": f"http://127.0.0.1:{port}/v1"}
+
+        with tempfile.TemporaryDirectory() as directory:
+            settings = Path(directory) / "page.toml"
+            settings.write_text(
+                "[cli]\nthinking = true\nverbose = true\n", encoding="utf-8", newline="\n"
+            )
+            loud = Path(directory) / "loud"
+            loud.mkdir()
+            (loud / "note.txt").write_text("alpha\n", encoding="utf-8", newline="\n")
+            shown = run_cli(["--config", str(settings), "read it"], loud, stdin="", env=start())
+            self.assertEqual(shown.returncode, 0, shown.stderr)
+            self.assertIn("weigh it", shown.stderr)
+            self.assertIn("1|alpha", shown.stdout)
+            quiet = Path(directory) / "quiet"
+            quiet.mkdir()
+            (quiet / "note.txt").write_text("alpha\n", encoding="utf-8", newline="\n")
+            hidden = run_cli(
+                ["--config", str(settings), "--no-show-thinking", "--no-verbose", "read it"],
+                quiet,
+                stdin="",
+                env=start(),
+            )
+            self.assertEqual(hidden.returncode, 0, hidden.stderr)
+            self.assertNotIn("weigh it", hidden.stderr)
+            self.assertIn("← read_file (", hidden.stdout)
+            self.assertNotIn("1|alpha", hidden.stdout)
+
+    def test_a_broken_settings_file_prints_one_line_and_still_runs(self):
+        def reply(body, requests):
+            return 200, "text/event-stream", sse(
+                json.dumps({"choices": [{"delta": {"content": "ok"}}]})
+            )
+
+        server = HttpScript(reply)
+        port = server.start_and_port()
+        self.addCleanup(server.stop)
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as named:
+            settings = Path(named) / "page.toml"
+            settings.write_text("this is not toml {\n", encoding="utf-8")
+            env = {
+                "FOO_AI_BASE_URL": f"http://127.0.0.1:{port}/v1",
+                "FOO_AI_CONFIG_DIR": directory,
+            }
+            with mock.patch.dict(os.environ, env), mock.patch(
+                "sys.stdout", stdout
+            ), mock.patch("sys.stderr", stderr):
+                code = main(
+                    ["--notify", "--config", str(settings), "--workspace", directory, "hi"]
+                )
+        self.assertEqual(code, 0, stderr.getvalue())
+        self.assertEqual(stderr.getvalue().count("page.toml"), 1)
+        self.assertNotIn("notification has no topic", stderr.getvalue())
+        self.assertIn("ok\n", stdout.getvalue())
 
 
 class SkillTests(unittest.TestCase):

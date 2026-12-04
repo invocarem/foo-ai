@@ -100,7 +100,9 @@ foo-ai.toml
 
 The workspace used by every tool is that resolved path. `foo-ai.toml` is read from the launch directory. `<workspace>/.foo-ai.toml` is read from the workspace and only adjusts MCP servers. See [MCP](mcp.md).
 
-With `--notify`, the launch reads the `[notify]` topic from the page's settings file before the MCP servers start, and prints `notification has no topic` on standard error when there is no valid one. `--config` names that file; without it the user's configuration directory is read. See [Notification](notification.md).
+Every launch reads the `[cli]` table of the settings file `--config` names, or of the user's configuration directory, before the first request: `thinking`, `verbose`, and `yes` are the values the three turn flags fall back to, and a flag named on the command line wins either way. A file that cannot be parsed, or a table of the wrong shape, prints one line and the launch still runs on its flags. See [Agent loop](agent-loop.md).
+
+With `--notify`, the launch reads the `[notify]` topic from the same settings file before the MCP servers start, and prints `notification has no topic` on standard error when there is no valid one. See [Notification](notification.md).
 
 ## What the model must see
 

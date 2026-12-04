@@ -11,6 +11,7 @@ from foo_ai.agent import Agent
 from foo_ai.client import ChatError, Client
 from foo_ai.config import (
     ConfigError,
+    load_cli_settings,
     load_config,
     load_notify_settings,
     user_config_path,
@@ -73,9 +74,48 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("prompt", nargs="*")
     parser.add_argument("--workspace", default=None)
     parser.add_argument("--max-steps", type=int, default=None)
-    parser.add_argument("--show-thinking", action="store_true")
-    parser.add_argument("--verbose", action="store_true")
-    parser.add_argument("--yes", action="store_true")
+    thinking = parser.add_mutually_exclusive_group()
+    thinking.add_argument(
+        "--show-thinking",
+        dest="show_thinking",
+        action="store_true",
+        default=None,
+        help="print the model's reasoning (the [cli] thinking setting)",
+    )
+    thinking.add_argument(
+        "--no-show-thinking",
+        dest="show_thinking",
+        action="store_false",
+        help="print no reasoning, whatever the settings file stores",
+    )
+    verbose = parser.add_mutually_exclusive_group()
+    verbose.add_argument(
+        "--verbose",
+        dest="verbose",
+        action="store_true",
+        default=None,
+        help="print every tool result (the [cli] verbose setting)",
+    )
+    verbose.add_argument(
+        "--no-verbose",
+        dest="verbose",
+        action="store_false",
+        help="print only the tool result summary, whatever the settings file stores",
+    )
+    yes = parser.add_mutually_exclusive_group()
+    yes.add_argument(
+        "--yes",
+        dest="yes",
+        action="store_true",
+        default=None,
+        help="run shell commands without asking (the [cli] yes setting)",
+    )
+    yes.add_argument(
+        "--no-yes",
+        dest="yes",
+        action="store_false",
+        help="ask before each shell command, whatever the settings file stores",
+    )
     notify = parser.add_mutually_exclusive_group()
     notify.add_argument(
         "--notify",
@@ -94,7 +134,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--config",
         default=None,
         metavar="PATH",
-        help="settings file --notify reads the topic from (default: the user's config directory)",
+        help="settings file the [cli] options and the --notify topic are read from "
+        "(default: the user's config directory)",
     )
     parser.add_argument("--provider", default=None)
     parser.add_argument("--version", action="store_true")
@@ -145,7 +186,23 @@ def _run(args, workspace: Path) -> int:
     except ConfigError as exc:
         sys.stderr.write(f"{exc}\n")
         return 1
-    notifier = make_notifier(args.notify, args.config)
+    # One read of the settings file covers both tables, so a file that cannot
+    # be parsed is reported once and the launch still runs on its flags. A flag
+    # named on the command line wins over the stored value either way.
+    settings_path = Path(args.config).expanduser() if args.config else user_config_path()
+    try:
+        notify_settings = load_notify_settings(settings_path)
+        stored = load_cli_settings(settings_path)
+    except ConfigError as exc:
+        sys.stderr.write(f"{exc}\n")
+        notify_settings = None
+        stored = {"thinking": False, "verbose": False, "yes": False}
+    thinking = stored["thinking"] if args.show_thinking is None else args.show_thinking
+    verbose = stored["verbose"] if args.verbose is None else args.verbose
+    yes = stored["yes"] if args.yes is None else args.yes
+    notifier = None
+    if notify_settings is not None:
+        notifier = make_notifier(args.notify, args.config, notify_settings)
     pool = McpPool(config.mcp_servers)
     agent = None
     try:
@@ -165,7 +222,7 @@ def _run(args, workspace: Path) -> int:
         print(f"Foo AI · {config.provider.name} · {config.provider.model}", flush=True)
         for line in mcp_lines:
             print(line, flush=True)
-        confirmer = Confirmer(args.yes, notifier=notifier)
+        confirmer = Confirmer(yes, notifier=notifier)
         agent = Agent(
             provider=config.provider,
             session=session,
@@ -179,7 +236,7 @@ def _run(args, workspace: Path) -> int:
                 shell_dots=_write_shell_dots,
             ),
             client=Client(config.provider),
-            sink=CliSink(args.show_thinking, args.verbose),
+            sink=CliSink(thinking, verbose),
             max_steps=args.max_steps if args.max_steps is not None else config.max_steps,
         )
         if args.prompt:
@@ -198,7 +255,9 @@ def _run(args, workspace: Path) -> int:
             notifier.close()
 
 
-def make_notifier(enabled: bool, config: str | None = None) -> Notifier | None:
+def make_notifier(
+    enabled: bool, config: str | None = None, settings: dict | None = None
+) -> Notifier | None:
     """The phone sender for this run, or ``None`` when it stays quiet.
 
     ``--notify`` is the switch, and the topic is the one the page stores, so a
@@ -207,16 +266,20 @@ def make_notifier(enabled: bool, config: str | None = None) -> Notifier | None:
     directory is read. A file that cannot be read, or one with no valid topic,
     leaves the run without notifications and prints one line: a notification
     problem never fails the request.
+
+    ``settings`` is the ``[notify]`` table a launch already read, so the file is
+    parsed once; without it the file named by ``config`` is read here.
     """
     if not enabled:
         return None
-    path = user_config_path() if config is None else Path(config).expanduser()
-    try:
-        settings = load_notify_settings(path)
-    except ConfigError as exc:
-        sys.stderr.write(f"{exc}\n")
-        return None
-    topic = settings["topic"]
+    if settings is None:
+        path = user_config_path() if config is None else Path(config).expanduser()
+        try:
+            settings = load_notify_settings(path)
+        except ConfigError as exc:
+            sys.stderr.write(f"{exc}\n")
+            return None
+    topic = settings.get("topic", "")
     if not isinstance(topic, str) or not valid_topic(topic):
         sys.stderr.write("notification has no topic\n")
         return None

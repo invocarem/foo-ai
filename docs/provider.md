@@ -43,7 +43,8 @@ owns. `--config PATH` names it; otherwise it is
 elsewhere, with `FOO_AI_CONFIG_DIR` naming that directory instead. The provider
 loader takes `default_provider` and `[providers.*]` from it, so a workspace
 `.foo-ai.toml` still cannot change a provider; a `[page]` table there holds the
-page's turn options, and MCP servers and the step budget in it are ignored. Its
+page's turn options and a `[cli]` table holds the console program's, while MCP
+servers and the step budget in it are ignored. Its
 `workspace` key is the folder the page opened last, which a launch without
 `--workspace` opens.
 Because it is read last, it wins over the launch file for the keys it names: what

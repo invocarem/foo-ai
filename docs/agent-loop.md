@@ -58,16 +58,19 @@ The words of a one-shot prompt are joined with single spaces, then stripped by `
 | --- | --- |
 | `--workspace` | Directory tools may read and write. Defaults to the current directory, then resolved to an absolute path. |
 | `--max-steps` | Model rounds for one request and for a subagent skill. Overrides `max_steps` in the config files. |
-| `--show-thinking` | Print `reasoning_content` as it streams, on standard error. |
-| `--verbose` | Print every tool result. Edits and new files print their result either way. |
-| `--yes` | Run shell commands without waiting for confirmation, including a background start. It does not answer `ask`, and a stop does not ask. |
+| `--show-thinking` | Print `reasoning_content` as it streams, on standard error. Turns the `[cli]` `thinking` option on for this run. |
+| `--no-show-thinking` | Print no reasoning, whatever the settings file stores. |
+| `--verbose` | Print every tool result. Edits and new files print their result either way. Turns the `[cli]` `verbose` option on for this run. |
+| `--no-verbose` | Print only the result summary, whatever the settings file stores. |
+| `--yes` | Run shell commands without waiting for confirmation, including a background start. It does not answer `ask`, and a stop does not ask. Turns the `[cli]` `yes` option on for this run. |
+| `--no-yes` | Ask before each shell command, whatever the settings file stores. |
 | `--notify` | Post to ntfy.sh when a request finishes, fails, or waits for you. Off unless this flag is passed. See [Notification](notification.md). |
 | `--no-notify` | Send nothing, which is the default. Passing both flags is an argparse error. |
-| `--config PATH` | The settings file `--notify` reads the topic from. Defaults to the user's configuration directory. It does not change where providers come from. |
+| `--config PATH` | The settings file the `[cli]` options and the `--notify` topic are read from. Defaults to the user's configuration directory. It does not change where providers come from. |
 | `--provider` | Named provider to use. See [Provider](provider.md). |
 | `--version` | Print `Foo AI 0.1.0` and exit 0. |
 
-An unknown flag is an argparse error and exits 2.
+An unknown flag is an argparse error and exits 2. Naming both sides of one option, such as `--yes --no-yes`, is an argparse error too.
 
 A second launch in the same workspace does not start. It prints
 
@@ -105,6 +108,19 @@ Ctrl-C during an interactive request prints a newline and `Interrupted.` on stan
 
 `ChatError` in an interactive session prints a leading newline and the error on standard error, then the prompt returns.
 
+## Turn options in the settings file
+
+A launch reads `[cli]` from the settings file `--config` names, or from the user's configuration directory, before the first request. Each option the command line does not name comes from that table, so a saved option is on for every run:
+
+```toml
+[cli]
+thinking = true
+verbose = true
+yes = false
+```
+
+`thinking` is the `--show-thinking` option, and `show-thinking` is read as the same key, so either spelling works. `verbose` and `yes` are their flags. Only a TOML boolean counts, and any other value leaves the option off. The page's `[page]` table is the page's own set of switches; a launch does not read it. A missing file or a missing table leaves the options off. A file that cannot be parsed, or a table of the wrong shape, prints its error once on standard error and the launch still runs, on its flags alone.
+
 ## What is printed
 
 Startup order, after MCP connect:
@@ -117,9 +133,11 @@ Startup order, after MCP connect:
 
 The interactive prompt is a newline, then `> `.
 
-A notification notice prints on standard error before the MCP servers start: `notification has no topic` when `--notify` is passed and no valid topic is stored, or the message for a settings file that cannot be read. See [Notification](notification.md).
+A settings notice prints on standard error before the MCP servers start: a settings file that cannot be parsed prints its message once, whether or not `--notify` is passed, and the launch continues with no stored `[cli]` options and no notification. With `--notify`, a file that parsed but stores no valid topic prints `notification has no topic`. See [Notification](notification.md).
 
 The CLI prints stream events. It does not print `ask`'s return value a second time. The stop notice is delivered as one content event so it still appears.
+
+In the table below, `--show-thinking`, `--verbose`, and `--yes` mean the option in force, whether the command line named it or `[cli]` stored it.
 
 | Event | Where |
 | --- | --- |

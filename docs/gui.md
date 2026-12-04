@@ -149,7 +149,9 @@ for one is refused.
 The stage head's `thinking`, `verbose`, and `auto-approve` checkboxes are the
 turn options. Each one is written to the settings file as it changes, so they
 are still on after a restart; `--show-thinking`, `--verbose`, and `--yes` turn
-one on for the run that names it. The step budget is shown under Session in the
+one on for the run that names it. Those are the page's own switches, saved in
+`[page]`; a console launch reads `[cli]` instead, so the two programs can keep
+different defaults. The step budget is shown under Session in the
 left pane.
 
 The same sheet has a **Notification** block under the provider. It turns on a
@@ -280,8 +282,10 @@ file, so the values the sheet shows are the values a request sends, and it is
 written whole and atomically, private to the user where the platform has file
 modes. It carries `workspace` for the folder the page opened last,
 `default_provider`, `[providers.*]`, `[page]` for the turn
-options, and `[notify]` for the phone notification, and nothing else: MCP
-servers and the step budget belong to the launch file and the workspace. A packaged app needs it because the install directory has
+options, `[notify]` for the phone notification, and nothing else: MCP
+servers and the step budget belong to the launch file and the workspace. A
+hand-written `[cli]` table there is left as it is, because it belongs to a
+console launch, not to the page. A packaged app needs it because the install directory has
 no `foo-ai.toml` of its own, and a user cannot write to that directory anyway.
 
 ## Security

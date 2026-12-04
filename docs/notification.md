@@ -38,7 +38,7 @@ is not written into the transcript, a tool result, or the activity pane.
 
 ## The settings file
 
-`[notify]` lives in the page's settings file, beside `[page]`.
+`[notify]` lives in the page's settings file, beside `[page]` and `[cli]`.
 
 ```toml
 [notify]
