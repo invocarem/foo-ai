@@ -47,7 +47,7 @@ from foo_ai.gui.notify import NotifyError, compose, post_ntfy, question_text, ra
 from foo_ai.mcp import McpPool
 from foo_ai.session import Session
 from foo_ai.skill import load_skills, match_slash, system_prompt
-from foo_ai.tools import Toolbox, latest_todos
+from foo_ai.tools import Toolbox, is_background_shell_result, latest_todos
 
 _EVENT_LIMIT = 20_000
 _WAIT = 0.1
@@ -169,7 +169,11 @@ class _HubSink:
         self.hub._emit("tool_name", name)
 
     def tool_result(self, name: str, result: str) -> None:
-        full = self.hub.verbose or name in {"edit_file", "write_file"}
+        full = (
+            self.hub.verbose
+            or name in {"edit_file", "write_file"}
+            or is_background_shell_result(result)
+        )
         self.hub._emit("tool_result", result, name=name, full=full, chars=len(result))
 
     def status(self, text: str) -> None:
@@ -273,6 +277,9 @@ class Hub:
         worker = self._worker
         if worker is not None:
             worker.join(timeout=5)
+        agent = self.agent
+        if agent is not None:
+            agent.toolbox.close_jobs()
         pool = self.pool
         self.pool = None
         if pool is not None:
@@ -293,6 +300,7 @@ class Hub:
             session = Session(target, prompt=system_prompt(skills))
             note = session.load()
             toolbox = Toolbox(target, self.confirm, pool, skills, asker=self.ask_user, decisions=session.decisions)
+            toolbox.job_listener = self._job_changed
             restored = latest_todos(session.messages)
             if restored is not None:
                 toolbox.todos = restored
@@ -352,6 +360,9 @@ class Hub:
                 del self.events[: len(self.events) - _EVENT_LIMIT]
             return event
 
+    def _job_changed(self, jobs: list[dict]) -> None:
+        self._emit("background", "", background=jobs)
+
     def _check_cancel(self) -> None:
         if self._cancelled.is_set():
             raise Cancelled()
@@ -359,12 +370,15 @@ class Hub:
     def events_after(self, after: int) -> dict:
         with self._lock:
             events = [dict(event) for event in self.events if event["seq"] > after]
+            agent = self.agent
+            background = [] if agent is None else agent.toolbox.jobs_state()
             return {
                 "events": events,
                 "status": self.status,
                 "usage": self._usage,
                 "approval": None if self._approval is None else self._approval["command"],
                 "question": None if self._question is None else self._question["questions"],
+                "background": background,
                 "seq": self._seq,
             }
 
@@ -373,6 +387,8 @@ class Hub:
             provider = self.config.provider if self.config is not None else None
             session = self.session
             messages = 0 if session is None else max(0, len(session.messages) - 1)
+            agent = self.agent
+            background = [] if agent is None else agent.toolbox.jobs_state()
             return {
                 "workspace": str(self.workspace),
                 "provider": None
@@ -408,6 +424,7 @@ class Hub:
                 "notify": {"enabled": self.notify_enabled, "topic": self.notify_topic},
                 "usage": self._usage,
                 "todos": [dict(item) for item in self._todos],
+                "background": background,
             }
 
     def _providers(self) -> list[str]:
@@ -839,6 +856,9 @@ class Hub:
                 return {"ok": False, "error": "a request is running"}
             if resolved == self.workspace:
                 return {"ok": True}
+            agent = self.agent
+            if agent is not None:
+                agent.toolbox.close_jobs()
             try:
                 self._build(resolved)
             except ConfigError as exc:
@@ -870,6 +890,30 @@ class Hub:
             note = self.agent.reset()
         self._emit("reset", note)
         return {"ok": True, "note": note}
+
+    def stop_background(self, raw_id: str | None) -> dict:
+        with self._lock:
+            agent = self.agent
+        if agent is None:
+            return {"ok": False, "error": "the session is not loaded"}
+        if raw_id is not None and not isinstance(raw_id, str):
+            return {"ok": False, "error": "id must be a string"}
+        if raw_id is None or raw_id.strip() == "":
+            results = agent.toolbox.stop_all()
+            return {
+                "ok": True,
+                "stopped": [job_id for job_id, status in results if status == "stopped"],
+                "cleared": [job_id for job_id, status in results if status == "cleared"],
+            }
+        result = agent.toolbox.stop_background(raw_id)
+        if result.startswith("error:"):
+            return {"ok": False, "error": result[len("error: "):]}
+        status, _, job_id = result.partition(" ")
+        return {
+            "ok": True,
+            "stopped": [job_id] if status == "stopped" else [],
+            "cleared": [job_id] if status == "cleared" else [],
+        }
 
     def wait(self, timeout: float | None = None) -> str:
         """Block until the running request finishes. The tests use this."""

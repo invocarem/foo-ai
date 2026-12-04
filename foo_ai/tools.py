@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import difflib
 import hashlib
+import io
 import json
 import locale
 import os
 import re
+import signal
 import subprocess
+import threading
+import time
 from pathlib import Path
 
 TOOL_NAMES = (
@@ -24,7 +28,9 @@ TOOL_NAMES = (
 )
 
 SHELL_TIMEOUT_SECONDS = 120
+SHELL_DOTS = 10
 RESULT_LIMIT = 20_000
+BACKGROUND_LIMIT = 5
 GLOB_MATCH_LIMIT = 200
 _SKIP_DIRS = {".git", ".venv", "venv", "__pycache__", "node_modules", ".foo-ai"}
 
@@ -163,15 +169,18 @@ TOOL_SCHEMAS = [
             "name": "shell",
             "description": (
                 "Run a command in the workspace and return combined stdout and stderr. "
-                "The user must approve the command before it runs. "
+                "Set background to true to start it and return immediately; pass id to stop one. "
+                "The user must approve a command before it runs. "
+                "A command that should finish, including tests, leaves background unset. "
                 "Prefer read_file, list_dir, glob, grep, and edit_file for file work."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "command": {"type": "string", "description": "Command to execute."}
+                    "command": {"type": "string", "description": "Command to execute. Required unless id is set."},
+                    "background": {"type": "boolean", "description": "Start the command and return immediately. Default false. Ignored when id is set."},
+                    "id": {"type": "string", "description": "Stop this background command, such as bg-1. Does not ask."},
                 },
-                "required": ["command"],
             },
         },
     },
@@ -582,17 +591,56 @@ def latest_todos(messages: list[dict]) -> list[dict] | None:
     return found
 
 
-def _stop_process(proc: subprocess.Popen) -> None:
+def _stop_process(proc: subprocess.Popen, group: bool = False, pgid: int | None = None) -> None:
     if os.name == "nt":
         subprocess.run(
             ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
             capture_output=True,
             stdin=subprocess.DEVNULL,
         )
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        return
+    if group:
+        try:
+            os.killpg(pgid if pgid is not None else proc.pid, signal.SIGKILL)
+            return
+        except OSError:
+            pass
     try:
         proc.kill()
     except OSError:
         pass
+
+
+def _job_status(job: dict) -> str:
+    return "running" if job["status"] == "running" else f"exited {job['exit']}"
+
+
+def format_jobs(jobs: list[dict], ident: str | None = None) -> str:
+    """The `/jobs` text: all entries, or one entry with its captured output."""
+    if ident is not None:
+        wanted = ident.strip()
+        for job in jobs:
+            if job["id"] == wanted:
+                block = f"{job['id']} {_job_status(job)}\n{job['command']}"
+                output = job["output"].rstrip("\r\n")
+                if output:
+                    block += "\n\n" + output
+                return block
+        return f"error: no background command {wanted}"
+    if not jobs:
+        return "background: (none)"
+    return "\n\n".join(f"{job['id']} {_job_status(job)}\n{job['command']}" for job in jobs)
+
+
+def is_background_shell_result(result: str) -> bool:
+    """True for the successful start and stop results, not for foreground output."""
+    if "\n[exit " in result:
+        return False
+    return result.startswith(("started bg-", "stopped bg-", "cleared bg-"))
 
 
 def _unified(old_lines: list[str], new_lines: list[str], posix_path: str) -> str:
@@ -668,14 +716,19 @@ def plan_edit(workspace: Path, args: dict) -> tuple[Path, str, str, str] | str:
 
 
 class Toolbox:
-    def __init__(self, workspace: Path, confirm, mcp=None, skills=None, asker=None, decisions=None):
+    def __init__(self, workspace: Path, confirm, mcp=None, skills=None, asker=None, decisions=None, shell_dots=None):
         self.workspace = workspace.resolve()
         self.confirm = confirm
         self.mcp = mcp
         self.skills = skills
         self.asker = asker
+        self.shell_dots = shell_dots
         self.skill_runner = None
         self.todos: list[dict] = []
+        self.jobs: dict[str, dict] = {}
+        self._job_counter = 0
+        self._jobs_lock = threading.RLock()
+        self.job_listener = None
         self.decisions = decisions if decisions is not None else DecisionStore(self.workspace / ".foo-ai")
         if decisions is None:
             self.decisions.load()
@@ -881,12 +934,175 @@ class Toolbox:
         args = parse_arguments(raw)
         if isinstance(args, str):
             return args
+        if "id" in args:
+            ident = args.get("id")
+            if not isinstance(ident, str) or ident.strip() == "":
+                return "error: id is required"
+            return self.stop_background(ident)
         command = args.get("command")
         if not isinstance(command, str) or command.strip() == "":
             return "error: command is required"
+        background = args.get("background", False)
+        if not isinstance(background, bool):
+            return "error: background must be a boolean"
+        if background:
+            with self._jobs_lock:
+                if len(self.jobs) >= BACKGROUND_LIMIT:
+                    return "error: too many background commands; stop one first"
         if not self.confirm(command):
             return "error: command not approved"
+        if background:
+            return self.start_background(command)
         return self.execute_shell(command)
+
+    def start_background(self, command: str) -> str:
+        """Start a command without waiting, and return its id and command."""
+        with self._jobs_lock:
+            if len(self.jobs) >= BACKGROUND_LIMIT:
+                return "error: too many background commands; stop one first"
+            ident = f"bg-{self._job_counter + 1}"
+            kwargs = {
+                "shell": True,
+                "cwd": str(self.workspace),
+                "env": os.environ.copy(),
+                "stdin": subprocess.DEVNULL,
+                "stdout": subprocess.PIPE,
+                "stderr": subprocess.STDOUT,
+                "close_fds": True,
+            }
+            if os.name == "nt":
+                kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+            else:
+                kwargs["start_new_session"] = True
+            try:
+                proc = subprocess.Popen(command, **kwargs)
+            except OSError as exc:
+                return f"error: {exc}"
+            self._job_counter += 1
+            job = {
+                "id": ident,
+                "command": command,
+                "proc": proc,
+                "pgid": proc.pid if os.name != "nt" else None,
+                "status": "running",
+                "exit": None,
+                "output": "",
+                "reader": None,
+            }
+            self.jobs[ident] = job
+            reader = threading.Thread(
+                target=self._read_background,
+                args=(job,),
+                name=f"foo-ai-{ident}",
+                daemon=True,
+            )
+            job["reader"] = reader
+        reader.start()
+        self._notify_jobs()
+        return f"started {ident}\n{command}"
+
+    def _read_background(self, job: dict) -> None:
+        """Read a background process until EOF, keeping the last 20,000 characters."""
+        proc = job["proc"]
+        stream = None
+        try:
+            if proc.stdout is not None:
+                stream = io.TextIOWrapper(
+                    proc.stdout,
+                    encoding=locale.getpreferredencoding(False),
+                    errors="replace",
+                    newline="",
+                )
+                while True:
+                    chunk = stream.readline()
+                    if not chunk:
+                        break
+                    with self._jobs_lock:
+                        job["output"] = (job["output"] + chunk)[-RESULT_LIMIT:]
+        except (OSError, ValueError):
+            pass
+        finally:
+            if stream is not None:
+                try:
+                    stream.close()
+                except (OSError, ValueError):
+                    pass
+            try:
+                proc.wait()
+            except OSError:
+                pass
+            with self._jobs_lock:
+                job["status"] = "exited"
+                job["exit"] = proc.returncode
+            self._notify_jobs()
+
+    def jobs_state(self) -> list[dict]:
+        with self._jobs_lock:
+            return [
+                {
+                    "id": job["id"],
+                    "command": job["command"],
+                    "status": job["status"],
+                    "exit": job["exit"],
+                    "output": job["output"],
+                }
+                for job in self.jobs.values()
+            ]
+
+    def stop_background(self, raw_id: str) -> str:
+        ident = raw_id.strip()
+        with self._jobs_lock:
+            job = self.jobs.pop(ident, None)
+        if job is None:
+            return f"error: no background command {ident}"
+        running = job["status"] == "running" and job["proc"].poll() is None
+        if running:
+            _stop_process(job["proc"], group=True, pgid=job.get("pgid"))
+        self._notify_jobs()
+        return f"{'stopped' if running else 'cleared'} {ident}"
+
+    def stop_all(self) -> list[tuple[str, str]]:
+        with self._jobs_lock:
+            jobs = list(self.jobs.values())
+            self.jobs.clear()
+        results: list[tuple[str, str]] = []
+        for job in jobs:
+            running = job["status"] == "running" and job["proc"].poll() is None
+            if running:
+                _stop_process(job["proc"], group=True, pgid=job.get("pgid"))
+            results.append((job["id"], "stopped" if running else "cleared"))
+        if jobs:
+            self._notify_jobs()
+        return results
+
+    def close_jobs(self) -> None:
+        self.stop_all()
+
+    def _notify_jobs(self) -> None:
+        listener = self.job_listener
+        if listener is None:
+            return
+        try:
+            listener(self.jobs_state())
+        except Exception:
+            pass
+
+    def _shell_mark(self, shown: int, final: bool) -> int:
+        """Print CLI wait dots. ``final`` fills the line out to ten and ends it."""
+        writer = self.shell_dots
+        if writer is None:
+            return shown
+        if not final:
+            if shown >= SHELL_DOTS:
+                return shown
+            writer(("\n" if shown == 0 else "") + ".")
+            return shown + 1
+        missing = SHELL_DOTS - shown
+        if shown == 0:
+            writer("\n" + ("." * SHELL_DOTS) + "\n")
+        else:
+            writer(("." * missing) + "\n")
+        return SHELL_DOTS
 
     def execute_shell(self, command: str) -> str:
         proc = subprocess.Popen(
@@ -898,12 +1114,26 @@ class Toolbox:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
+        shown = 0
+        step = SHELL_TIMEOUT_SECONDS / SHELL_DOTS
+        deadline = time.monotonic() + SHELL_TIMEOUT_SECONDS
+        timed_out = False
         try:
-            out, err = proc.communicate(timeout=SHELL_TIMEOUT_SECONDS)
-        except subprocess.TimeoutExpired:
-            _stop_process(proc)
-            proc.communicate()
-            return f"error: Command '{command}' timed out after {SHELL_TIMEOUT_SECONDS} seconds"
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    if proc.poll() is not None:
+                        out, err = proc.communicate(timeout=1)
+                    else:
+                        out, err = b"", b""
+                        timed_out = True
+                    break
+                try:
+                    out, err = proc.communicate(timeout=min(step, remaining))
+                    break
+                except subprocess.TimeoutExpired:
+                    if deadline - time.monotonic() > 0:
+                        shown = self._shell_mark(shown, False)
         except KeyboardInterrupt:
             _stop_process(proc)
             try:
@@ -911,6 +1141,21 @@ class Toolbox:
             except Exception:
                 pass
             raise
+        self._shell_mark(shown, True)
+        if timed_out:
+            _stop_process(proc)
+            try:
+                proc.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                for stream in (proc.stdout, proc.stderr):
+                    if stream is not None:
+                        try:
+                            stream.close()
+                        except (OSError, ValueError):
+                            pass
+            except (OSError, ValueError):
+                pass
+            return f"error: Command '{command}' timed out after {SHELL_TIMEOUT_SECONDS} seconds"
         encoding = locale.getpreferredencoding(False)
         try:
             out_text = out.decode(encoding)

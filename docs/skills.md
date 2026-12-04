@@ -10,7 +10,7 @@ Built-in skills are `foo_ai/skills/<name>/SKILL.md` inside the package. Project 
 
 `Path.is_dir` and `Path.is_file` decide what is scanned, so a symlink to a skill directory is included. Directory names are visited in sorted order. Built-in directories are read first. A valid project skill then replaces the built-in with the same name. The catalog is sorted by name.
 
-A directory whose name is not a skill name is skipped. A skill name matches `^[a-z][a-z0-9]*(-[a-z0-9]+)*$` and is 1 to 64 characters. `exit`, `quit`, and `reset` are reserved, because those slash commands are handled first.
+A directory whose name is not a skill name is skipped. A skill name matches `^[a-z][a-z0-9]*(-[a-z0-9]+)*$` and is 1 to 64 characters. `exit`, `quit`, `reset`, `stop`, and `jobs` are reserved, because those slash commands are handled first.
 
 ## Frontmatter
 
@@ -50,7 +50,7 @@ The path uses forward slashes. A built-in path looks like `foo_ai/skills/review/
 | `description`, `name`, `run`, or `task` is a list | `{key} must be a single line` |
 | `name` is missing | `name is required` |
 | `name` is not equal to the directory | `name does not match the directory` |
-| `name` is `exit`, `quit`, or `reset` | `name is reserved` |
+| `name` is `exit`, `quit`, `reset`, `stop`, or `jobs` | `name is reserved` |
 | `description` is missing or blank | `description is required` |
 | `run` is not `inline` or `subagent` | `run must be inline or subagent` |
 | `tools` is a list, or is present and empty | `tools must be a comma-separated line` |
@@ -157,7 +157,7 @@ The name line is a newline, `[{skill}] → {tool}`, and no trailing newline. The
 
 The child tool list is its allowed names, in seven-tool order. It does not include `run_skill` or MCP tools. The child uses the same step budget as the parent. Its rounds do not reduce the parent's remaining rounds. The closing round in [Agent loop](agent-loop.md) applies after that budget. Reaching the budget with no answer returns the same stop sentence the parent uses, as the tool result, without printing that sentence as parent answer text.
 
-`shell` inside a child does not ask for confirmation and does not print the `$` line. The command is stripped. It runs only when it contains none of the forbidden characters and it equals a prefix or continues with a space after a prefix. `git diff` allows `git diff --stat` and rejects `git difftool`. Any other command returns `error: command is not allowed for this skill` and does not run. An allowed command then follows the parent shell's timeout, output, and exit line.
+`shell` inside a child does not ask for confirmation and does not print the `$` line. `background: true` returns `error: background is not allowed for this skill` and does not run. An `id` returns `error: id is not allowed for this skill` and does not stop a process. When both are set, the `id` error is the one returned. Otherwise the command is stripped. It runs only when it contains none of the forbidden characters and it equals a prefix or continues with a space after a prefix. `git diff` allows `git diff --stat` and rejects `git difftool`. Any other command returns `error: command is not allowed for this skill` and does not run. An allowed command then follows the parent shell's timeout, output, and exit line.
 
 ## Slash commands
 

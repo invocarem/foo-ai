@@ -297,6 +297,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(hub.cancel())
         if path == "/api/approve":
             return self._json(hub.approve(body.get("approve") is True))
+        if path == "/api/shell/stop":
+            raw_id = body.get("id")
+            if raw_id is not None and not isinstance(raw_id, str):
+                return self._json({"ok": False, "error": "id must be a string"})
+            return self._json(hub.stop_background(raw_id))
         if path == "/api/answer":
             return self._json(hub.answer(body.get("answers")))
         if path == "/api/settings":

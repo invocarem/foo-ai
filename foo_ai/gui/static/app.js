@@ -23,6 +23,8 @@ const todoList = $('todo-list');
 const todoProgress = $('todo-progress');
 const todoFill = $('todo-fill');
 const todoMeter = todoFill.parentElement;
+const backgroundBox = $('background');
+const backgroundList = $('background-list');
 const meter = $('meter');
 const meterText = $('meter-text');
 const meterFill = $('meter-fill');
@@ -54,6 +56,7 @@ const state = {
   tool: null,
   autoScroll: true,
   skills: [],
+  background: [],
   workspace: '',
   providers: [],
   providerName: '',
@@ -578,6 +581,9 @@ function handle(event) {
     case 'todos':
       renderTodos(event.todos || []);
       break;
+    case 'background':
+      renderBackground(event.background || []);
+      break;
     case 'reset':
       clearTranscript();
       renderTodos([]);
@@ -611,6 +617,7 @@ function apply(data) {
     handle(event);
     if (Number.isFinite(seq)) state.seq = seq;
   }
+  if (Array.isArray(data.background)) renderBackground(data.background);
   state.status = data.status || 'idle';
   state.seq = Math.max(state.seq, Number(data.seq) || 0);
   if (data.approval && confirmBar.hidden) showConfirm(data.approval, false);
@@ -806,6 +813,119 @@ function renderTodos(items) {
   todoBox.hidden = false;
 }
 
+function jobStatus(item) {
+  return item.status === 'running' ? 'running' : `exited ${item.exit}`;
+}
+
+function formatJobs(items, ident) {
+  const list = Array.isArray(items) ? items : [];
+  if (ident) {
+    const wanted = ident.trim();
+    const job = list.find((item) => item.id === wanted);
+    if (!job) return `error: no background command ${wanted}`;
+    let block = `${job.id} ${jobStatus(job)}\n${job.command || ''}`;
+    const output = String(job.output || '').replace(/[\r\n]+$/, '');
+    if (output) block += `\n\n${output}`;
+    return block;
+  }
+  if (list.length === 0) return 'background: (none)';
+  return list
+    .map((job) => `${job.id} ${jobStatus(job)}\n${job.command || ''}`)
+    .join('\n\n');
+}
+
+function renderBackground(items) {
+  const list = Array.isArray(items) ? items : [];
+  state.background = list;
+  backgroundList.textContent = '';
+  if (list.length === 0) {
+    backgroundBox.hidden = true;
+    return;
+  }
+  for (const item of list) {
+    const row = document.createElement('li');
+    row.className = 'background-row';
+
+    const head = document.createElement('div');
+    head.className = 'background-head';
+    const ident = document.createElement('span');
+    ident.className = 'id';
+    ident.textContent = item.id || '';
+    const status = document.createElement('span');
+    status.className = `state ${item.status === 'running' ? 'running' : 'exited'}`;
+    status.textContent = jobStatus(item);
+    const command = document.createElement('span');
+    command.className = 'command';
+    command.textContent = item.command || '';
+    const stopButton = document.createElement('button');
+    stopButton.type = 'button';
+    stopButton.className = 'ghost';
+    stopButton.textContent = 'Stop';
+    stopButton.title = `Stop ${item.id || 'this background command'}`;
+    stopButton.addEventListener('click', () => stopBackground(item.id));
+    head.append(ident, status, command, stopButton);
+
+    const output = document.createElement('details');
+    output.className = 'background-output';
+    const summary = document.createElement('summary');
+    summary.textContent = 'output';
+    const pre = document.createElement('pre');
+    pre.textContent = item.output || '';
+    output.append(summary, pre);
+
+    row.append(head, output);
+    backgroundList.append(row);
+  }
+  backgroundBox.hidden = false;
+}
+
+async function stopBackground(id) {
+  try {
+    const result = await postJson('/api/shell/stop', { id });
+    if (!result.ok) toast(result.error || 'the background command was not stopped', 'bad');
+    await loadState();
+  } catch (error) {
+    toast(String(error.message || error), 'bad');
+  }
+  pollNow();
+}
+
+async function handleBackgroundCommand(text) {
+  const [word, ...rest] = text.split(/\s+/);
+  const ident = rest.join(' ');
+  if (word === '/jobs') {
+    await loadState();
+    logActivity('notice', formatJobs(state.background, ident || null));
+    pollNow();
+    return;
+  }
+  await loadState();
+  const previous = state.background.slice();
+  let result;
+  try {
+    result = await postJson('/api/shell/stop', ident ? { id: ident } : {});
+  } catch (error) {
+    logActivity('notice', String(error.message || error));
+    return;
+  }
+  if (!result.ok) {
+    logActivity('notice', result.error || 'the stop was refused');
+  } else {
+    const statuses = new Map();
+    for (const jobID of result.stopped || []) statuses.set(jobID, 'stopped');
+    for (const jobID of result.cleared || []) statuses.set(jobID, 'cleared');
+    const lines = [];
+    for (const item of previous) {
+      const status = statuses.get(item.id);
+      if (status) lines.push(`${status} ${item.id}`);
+    }
+    if (lines.length === 0) logActivity('notice', 'background: (none)');
+    else for (const line of lines) logActivity('notice', line);
+  }
+  await loadState();
+  pollNow();
+}
+
 async function submitAsk(dismiss) {
   const answers = [];
   if (!dismiss) {
@@ -840,6 +960,16 @@ async function submitAsk(dismiss) {
 async function send() {
   const text = promptEl.value.trim();
   if (text === '') return;
+  if (text === '/jobs' || text.startsWith('/jobs ') || text === '/stop' || text.startsWith('/stop ')) {
+    promptEl.value = '';
+    try {
+      await handleBackgroundCommand(text);
+    } catch (error) {
+      logActivity('notice', String(error.message || error));
+    }
+    pollNow();
+    return;
+  }
   if (state.status !== 'idle') {
     toast('a request is already running \u2014 press Stop to interrupt it', 'bad');
     return;
@@ -1075,6 +1205,7 @@ function applyState(data) {
     : { enabled: false, topic: '' };
   state.status = data.status || 'idle';
   if (Array.isArray(data.todos)) renderTodos(data.todos);
+  if (Array.isArray(data.background)) renderBackground(data.background);
 
   $('show-thinking').checked = state.thinking;
   $('verbose').checked = state.verbose;

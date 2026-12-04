@@ -13,7 +13,7 @@ from foo_ai.config import ConfigError, load_config
 from foo_ai.mcp import McpPool
 from foo_ai.session import Session
 from foo_ai.skill import load_skills, match_slash, skills_banner, system_prompt
-from foo_ai.tools import Toolbox
+from foo_ai.tools import Toolbox, format_jobs, is_background_shell_result
 
 
 class CliSink:
@@ -38,7 +38,7 @@ class CliSink:
         sys.stdout.flush()
 
     def tool_result(self, name: str, result: str) -> None:
-        if self.verbose or name in {"edit_file", "write_file"}:
+        if self.verbose or name in {"edit_file", "write_file"} or is_background_shell_result(result):
             sys.stdout.write("\n" + result + "\n")
         else:
             sys.stdout.write(f"\n← {name} ({len(result)} chars)\n")
@@ -97,6 +97,7 @@ def main(argv: list[str] | None = None) -> int:
         sys.stderr.write(f"{exc}\n")
         return 1
     pool = McpPool(config.mcp_servers)
+    agent = None
     try:
         try:
             mcp_lines = pool.connect()
@@ -125,6 +126,7 @@ def main(argv: list[str] | None = None) -> int:
                 skills,
                 asker=make_asker(),
                 decisions=session.decisions,
+                shell_dots=_write_shell_dots,
             ),
             client=Client(config.provider),
             sink=CliSink(args.show_thinking, args.verbose),
@@ -133,12 +135,14 @@ def main(argv: list[str] | None = None) -> int:
         if args.prompt:
             return _one_shot(agent, " ".join(args.prompt))
         print(f"Workspace {workspace}", flush=True)
-        print("/exit to quit, /reset to clear the conversation.", flush=True)
+        print("/exit to quit, /reset to clear the conversation, /jobs to list background commands, /stop to stop one.", flush=True)
         banner = skills_banner(skills)
         if banner:
             print(banner, flush=True)
         return _interactive(agent, confirmer)
     finally:
+        if agent is not None:
+            agent.toolbox.close_jobs()
         pool.close()
 
 
@@ -267,6 +271,12 @@ class Confirmer:
         return answer in {"y", "yes"}
 
 
+def _write_shell_dots(text: str) -> None:
+    """Foreground shell progress: up to ten dots, flushed as they are printed."""
+    sys.stdout.write(text)
+    sys.stdout.flush()
+
+
 def _one_shot(agent: Agent, text: str) -> int:
     try:
         agent.ask(text)
@@ -301,10 +311,27 @@ def _interactive(agent: Agent, confirmer: Confirmer) -> int:
         if command == "":
             continue
         if command in {"/exit", "/quit"}:
+            agent.toolbox.close_jobs()
             return 0
         confirmer.reset()
         if command == "/reset":
             print(agent.reset(), flush=True)
+            continue
+        if command == "/jobs" or command.startswith("/jobs "):
+            ident = command[len("/jobs"):].strip()
+            print(format_jobs(agent.toolbox.jobs_state(), ident or None), flush=True)
+            continue
+        if command == "/stop" or command.startswith("/stop "):
+            ident = command[len("/stop"):].strip()
+            if ident:
+                print(agent.toolbox.stop_background(ident), flush=True)
+            else:
+                results = agent.toolbox.stop_all()
+                if not results:
+                    print("background: (none)", flush=True)
+                else:
+                    for job_id, status in results:
+                        print(f"{status} {job_id}", flush=True)
             continue
         matched = match_slash(command, agent.toolbox.skills)
         if matched is not None:

@@ -68,6 +68,7 @@ class Agent:
             workspace=self.toolbox.workspace,
             confirm=self.toolbox.confirm,
             max_steps=self.max_steps,
+            shell_dots=self.toolbox.shell_dots,
         )
         self.session.add_assistant(result, "", [])
         self.session.save()
@@ -88,6 +89,7 @@ class Agent:
                 workspace=self.toolbox.workspace,
                 confirm=self.toolbox.confirm,
                 max_steps=self.max_steps,
+                shell_dots=self.toolbox.shell_dots,
             )
         except ChatError as exc:
             return f"error: {exc}"

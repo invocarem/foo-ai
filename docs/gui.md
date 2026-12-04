@@ -44,7 +44,7 @@ lives in. A different directory is a different server.
 | `--max-steps N` | Model rounds for one request. Overrides both config files, as in the CLI. |
 | `--show-thinking` | Start with reasoning shown. The page can toggle it. |
 | `--verbose` | Start with every tool result kept in full. The card stays folded. The page can toggle it. |
-| `--yes` | Run shell commands without asking. The page can toggle it. |
+| `--yes` | Run shell commands without asking, including a background start. The page can toggle it. A stop does not ask. |
 | `--host ADDR` | Address to serve on. Defaults to `127.0.0.1`. |
 | `--port PORT` | Port to serve on. `0` asks the system for a free one, which is the default. |
 | `--read-timeout SECONDS` | Give up on a round that sends nothing for this long. Defaults to 300; `0` waits forever. |
@@ -73,7 +73,7 @@ The page has a top bar, a left pane, the stage, and a right pane.
   The full path stays in the workspace field. An answer streams into one card
   per block; each tool call is a card whose result stays folded. Reasoning sits in
   a folded `thinking` block, and is only sent while `thinking` is on. A shell
-  command opens the amber approval bar with `Deny` and `Run`.
+  command opens the amber approval bar with `Deny` and `Run`. A stop does not.
 - **Right pane**: the activity log. Skill skips, the session note, the MCP
   lines, the context line of every round, tool names, answers, and errors.
 
@@ -93,6 +93,13 @@ struck through. It stays after the answer so the work can be read, and the next
 request clears it. Opening the page again paints the last successful list from
 the session file, including a list the previous process wrote.
 
+The background list sits under the task list. Each row shows the id, the
+command, `running` or `exited {code}`, and `Stop`. The captured output is folded
+under the row. A stopped row disappears; an exited row stays with its exit code.
+When the list is empty the section is hidden. Reloading the page shows the list
+again. It comes from the running process, not from the session file. See
+[Tools](tools.md).
+
 `ask` opens a popup sheet, because the request waits for the answer: one card
 per question, with its header, the question, its options, and a line for the
 user's own answer. A single-choice question takes one radio button, `pick any`
@@ -104,9 +111,12 @@ still waiting reopens if the page is reloaded.
 
 `Enter` sends and `Shift+Enter` adds a line. `Ctrl+,` opens settings, `[` and `]`
 collapse the side panes, and `Esc` dismisses a question or closes a sheet.
-`/reset` archives the conversation, `/exit` closes the window, and a loaded
-skill runs as `/name arguments`. Any other line, including one that begins with
-`/`, is a user message, as in the CLI.
+`/reset` archives the conversation, `/exit` closes the window, `/jobs` and
+`/stop` list and stop background commands, and a loaded skill runs as
+`/name arguments`. Any other line, including one that begins with `/`, is a
+user message, as in the CLI. The page handles `/jobs` and `/stop` itself: it
+reads the `background` array from `/api/state`, prints the same text as the CLI
+into the activity log, and posts `/api/shell/stop` for a stop.
 
 Settings is a sheet for the provider the page is on. **Provider** shows its
 name and edits its base URL, model, context window, and API key. `Save provider`
@@ -180,15 +190,16 @@ The page is a document plus a small JSON API. Every write is a `POST` with
 | --- | --- |
 | `GET /` | The document. |
 | `GET /static/<file>` | `styles.css`, `app.js`, and `favicon.svg` from the package. |
-| `GET /api/state` | Workspace, provider, providers, the settings file, step budget, skills, MCP lines, session facts, toggles, the notification, and the last context line. The provider carries `api_key_set`, never the key, and `chat_template_kwargs`, or `null` for a provider that sends no local reasoning block. `notify` carries `enabled` and `topic`. |
+| `GET /api/state` | Workspace, provider, providers, the settings file, step budget, skills, MCP lines, session facts, toggles, the notification, the background list, and the last context line. The provider carries `api_key_set`, never the key, and `chat_template_kwargs`, or `null` for a provider that sends no local reasoning block. `notify` carries `enabled` and `topic`. `background` is an array of `{id, command, status, exit, output}` in start order. `status` is `running` or `exited`. `exit` is `null` while it runs, and the exit code after. `output` is the captured tail, at most 20,000 characters. A stopped entry is removed, so it is not in the array. |
 | `GET /api/history` | The resumed transcript, one object per stored message. |
-| `GET /api/events?after=N` | The events after sequence `N`, the status, the pending command, and the last context line. |
+| `GET /api/events?after=N` | The events after sequence `N`, the status, the pending command, the background list, and the last context line. The background list is the same `background` array `GET /api/state` returns. |
 | `GET /api/browse?path=DIR` | The folders under one directory, for the workspace picker: `{"ok": true, "path": "...", "parent": "..." or null, "entries": [{"name": "...", "path": "..."}]}`. No `path` reads the open workspace, a file path names its own folder, and a path that is not there answers `{"ok": false, "error": "no such folder: ..."}`. |
 | `POST /api/ask` | `{"text": "..."}` starts one request. |
 | `POST /api/slash` | `{"command": "/review focus"}` runs a loaded skill. |
 | `POST /api/reset` | Archives the session file and starts a new conversation. |
 | `POST /api/cancel` | Stops the running request. |
-| `POST /api/approve` | `{"approve": true}` answers a waiting shell command. |
+| `POST /api/approve` | `{"approve": true}` answers a waiting shell command. A stop does not ask. |
+| `POST /api/shell/stop` | `{"id": "bg-1"}` stops that background command. `{}` stops every one. The answer is `{"ok": true, "stopped": ["bg-1"], "cleared": []}` in start order. An unknown id answers `{"ok": false, "error": "no background command bg-1"}`. |
 | `POST /api/settings` | `{"thinking": ..., "verbose": ..., "yes": ...}` sets the toggles. |
 | `POST /api/notify` | `{"enabled": true, "topic": "..."}` writes the phone notification. A blank topic while enabled makes a new three-word one. See [Notification](notification.md). |
 | `POST /api/notify/test` | Sends the test message to the stored topic and waits for ntfy.sh. |
@@ -212,7 +223,8 @@ A refused request answers `{"ok": false, "error": "..."}`. The page polls
 | `tool_result` | A tool result, with `name`, `chars`, and `full`. |
 | `status` | A status line, including the context line of a round. A skill's line keeps its `[name] ` prefix. A context line carries `usage`, and that is what moves the meter. |
 | `notice` | A startup line: skill skips, the session note, MCP lines, the banner. Also a notification that failed to send. |
-| `confirm`, `confirm_done` | A shell command waits for an answer, and it was answered. |
+| `confirm`, `confirm_done` | A shell command waits for an answer, and it was answered. A stop does not ask. |
+| `background` | The background list changed: a command started, exited, or was stopped. A stopped entry is removed. An output chunk does not emit this event. The list on `GET /api/events` still carries the latest tail. |
 | `ask`, `ask_done` | The `ask` tool waits for a choice, and it was answered. |
 | `todos` | The task list `todo_write` wrote, as `content` and `status` pairs. |
 | `error` | A `ChatError` or another failure. |
@@ -229,7 +241,15 @@ the next request repairs the tool calls that never got a result, as in
 
 A shell command blocks the worker on a `threading.Event` until the page answers.
 `Deny`, `Stop`, and a cancelled request all resolve it with `false`, and the
-tool then returns `error: command not approved`.
+tool then returns `error: command not approved`. A stop does not wait.
+
+A background start returns once the process has started, so the worker is not
+held for the life of that process. The request `Stop` does not kill it. The
+row's `Stop`, or `POST /api/shell/stop`, does. The list lives on the hub.
+Switching workspace and a graceful server close stop every entry before the
+next session is built; a crash or forced kill can leave them running. `/reset`
+does not stop them. `GET /api/state` and `GET /api/events` both include the
+list described above.
 
 `ask` blocks the same way. While it waits, the status is `asking` and
 `GET /api/events` repeats the questions as `question`; `POST /api/answer` posts
@@ -244,9 +264,9 @@ process reads the last successful `todo_write` result out of the session file
 and returns that list from `GET /api/state` before the next request.
 
 Switching provider rebuilds the client and keeps the transcript. Switching
-workspace rebuilds everything for that folder: its `.foo-ai.toml`, its skills,
-and its session file, and it writes that folder to the settings file, so the next
-launch opens it. Both are refused while a request runs. Saving a provider
+workspace stops every background command, then rebuilds everything for that
+folder: its `.foo-ai.toml`, its skills, and its session file, and it writes
+that folder to the settings file, so the next launch opens it. Both are refused while a request runs. Saving a provider
 writes the settings file and then switches to it, so it is refused in the same
 way.
 
@@ -261,7 +281,7 @@ no `foo-ai.toml` of its own, and a user cannot write to that directory anyway.
 
 ## Security
 
-The page can run shell commands, so the server is narrow on purpose.
+The page can run shell commands, including background ones, so the server is narrow on purpose.
 
 - It binds `127.0.0.1` by default and warns when `--host` names anything else.
   There is no password, so an off-loopback address is the operator's choice.

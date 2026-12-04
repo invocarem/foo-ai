@@ -1,6 +1,6 @@
 # Tools
 
-The model sees nine built-in tools: `read_file`, `list_dir`, `glob`, `grep`, `write_file`, `edit_file`, `shell`, `todo_write`, and `ask`. When at least one skill is loaded, `run_skill` follows those nine. Its schema and result text are in [Skills](skills.md). MCP servers add more after that; see [MCP](mcp.md). Send them as an OpenAI tool list. `list_dir` has no `required` array. The other eight built-in tools do. A skill subagent still sees only the workspace tools named in its file, which are chosen from the first seven. See [Skills](skills.md).
+The model sees nine built-in tools: `read_file`, `list_dir`, `glob`, `grep`, `write_file`, `edit_file`, `shell`, `todo_write`, and `ask`. When at least one skill is loaded, `run_skill` follows those nine. Its schema and result text are in [Skills](skills.md). MCP servers add more after that; see [MCP](mcp.md). Send them as an OpenAI tool list. `list_dir` and `shell` have no `required` array. The other seven built-in tools do. A skill subagent still sees only the workspace tools named in its file, which are chosen from the first seven. See [Skills](skills.md).
 
 ```json
 [
@@ -98,13 +98,14 @@ The model sees nine built-in tools: `read_file`, `list_dir`, `glob`, `grep`, `wr
     "type": "function",
     "function": {
       "name": "shell",
-      "description": "Run a command in the workspace and return combined stdout and stderr. The user must approve the command before it runs. Prefer read_file, list_dir, glob, grep, and edit_file for file work.",
+      "description": "Run a command in the workspace and return combined stdout and stderr. Set background to true to start it and return immediately; pass id to stop one. The user must approve a command before it runs. A command that should finish, including tests, leaves background unset. Prefer read_file, list_dir, glob, grep, and edit_file for file work.",
       "parameters": {
         "type": "object",
         "properties": {
-          "command": {"type": "string", "description": "Command to execute."}
-        },
-        "required": ["command"]
+          "command": {"type": "string", "description": "Command to execute. Required unless id is set."},
+          "background": {"type": "boolean", "description": "Start the command and return immediately. Default false. Ignored when id is set."},
+          "id": {"type": "string", "description": "Stop this background command, such as bg-1. Does not ask."}
+        }
       }
     }
   },
@@ -289,9 +290,11 @@ edited a.txt
 
 ## shell
 
-`command` must be a non-blank string, or the result is `error: command is required`.
+A call with a non-blank `id` stops that background command and ignores `command` and `background`; neither is validated. A present `id` that is blank or not a string returns `error: id is required` and does not run a command. Strip `id` before the lookup. Without `id`, `command` must be a non-blank string, or the result is `error: command is required`; then `background` defaults to false, and a present value that is not a boolean returns `error: background must be a boolean`.
 
-The CLI confirms the command before the process starts. Print a newline, `$ `, and the command on standard output, and flush. Then:
+Leave `background` unset when the command should finish and its output and exit status matter, including a test run. Set `background` to true for a process that should keep running, such as a development server.
+
+The CLI confirms a command before the process starts. A background start is confirmed the same way; a stop does not ask and does not print the `$` line. Print a newline, `$ `, and the command on standard output, and flush. Then:
 
 | Condition | Result |
 | --- | --- |
@@ -299,18 +302,45 @@ The CLI confirms the command before the process starts. Print a newline, `$ `, a
 | `a` or `all` earlier in this request | Run it. Do not read stdin. |
 | Standard input is not a terminal | Print `Skipped: pass --yes to run shell commands.` and do not run it. |
 | The user types `y` or `yes` | Run it. Compare after strip and lower-case, so `Y` and `YES` count. |
-| The user types `a` or `all` | Run it, and every later shell command in this request without asking. Print `Auto-approve on for the rest of this request.` Compare after strip and lower-case, so `A` and `ALL` count. |
+| The user types `a` or `all` | Run it, and every later shell command in this request without asking, including a background start. Print `Auto-approve on for the rest of this request.` Compare after strip and lower-case, so `A` and `ALL` count. |
 | Any other answer, or EOF | Do not run it. EOF also prints a newline. |
 
-The prompt is `[y/N/a] `. A refusal returns `error: command not approved` from the tool. The skip line, when it applies, is printed in addition to that tool error. The `← shell (N chars)` line still follows unless `--verbose` prints the error text.
+The prompt is `[y/N/a] `. A refusal returns `error: command not approved` from the tool. The skip line, when it applies, is printed in addition to that tool error. For a command that waits, the `← shell (N chars)` line still follows unless `--verbose` prints the error text. A successful background start or stop prints its result on standard output always, as `edit_file` does, and does not also print `← shell`. An error uses the normal `← shell` line unless `--verbose` prints it.
 
-An `a` or `all` answer belongs to the current request only. The next user message or slash command, and `/reset`, ask again, and the answer is not stored. It approves shell commands, not `ask` questions, and it does not change the meaning of `--yes`.
+An `a` or `all` answer belongs to the current request only. The next user message or slash command, and `/reset`, ask again, and the answer is not stored. It approves shell commands, including a background start, not `ask` questions and not a stop, and it does not change the meaning of `--yes`.
 
-A confirmed command runs through the system shell: `shell=True`, one command string, not a split argument list. On Windows the shell is `cmd.exe`. On POSIX it is `/bin/sh`. The working directory is the workspace. The environment is a copy of the current process environment. Standard input is inherited. Standard output and standard error are captured, not streamed. Decode with the platform's preferred encoding and strict errors. A decode error becomes `error: ` plus that exception.
+A confirmed command runs through the system shell: `shell=True`, one command string, not a split argument list. On Windows the shell is `cmd.exe`. On POSIX it is `/bin/sh`. The working directory is the workspace. The environment is a copy of the current process environment.
 
-Join stdout and then stderr, `rstrip` the combined text, and append the exit status. When the combined text is non-empty the result is `{text}\n[exit {code}]`. When it is empty the result is `[exit {code}]`.
+A command with `background` false or omitted inherits standard input. Standard output and standard error are captured, not streamed. Decode with the platform's preferred encoding and strict errors. A decode error becomes `error: ` plus that exception. Join stdout and then stderr, `rstrip` the combined text, and append the exit status. When the combined text is non-empty the result is `{text}\n[exit {code}]`. When it is empty the result is `[exit {code}]`. Stop the process after 120 seconds. Do not include partial output. The result is `error: Command '{command}' timed out after 120 seconds`.
 
-Stop the process after 120 seconds. Do not include partial output. The result is `error: Command '{command}' timed out after 120 seconds`.
+The CLI prints a wait line on standard output while that command runs. Ten dots fill the line. One dot is printed every 12 seconds, which is the 120 second limit divided by ten, and flushed. When the command exits, or the limit is reached, the remaining dots are printed and the line ends. Ctrl-C leaves the dots already printed and does not fill the line. A background start prints none. The page does not set this printer. A skill shell in the CLI uses the same printer.
+
+A background start does not ask a second time beyond the confirmation above. Standard input is empty, so the command cannot read the prompt. The process is started in its own process group. The tool returns as soon as the process has been started. It does not wait for the process to exit, and the result does not include process output. The first line is `started bg-1` and the second line is the command. Pass the token after `started ` on the first line as `id`; do not pass the whole line. Ids begin at `bg-1` and increase by one for the life of the Foo AI process. An id is not reused. A new Foo AI process starts again at `bg-1`. A failure to start returns `error: ` plus that exception, and it does not consume an id.
+
+The host keeps at most 5 background commands, counting ones that are still running and ones that have already exited. A sixth start returns `error: too many background commands; stop one first` and does not start a process. A stop still runs when the list is full, and it frees a slot.
+
+Standard error is redirected into standard output, and the combined text is read while the process runs, decoded with the platform's preferred encoding, with invalid bytes replaced. The host keeps the last 20,000 characters. That text is not a tool result. The model receives only the start result, so it cannot verify readiness or startup errors. The user reads the output with `/jobs bg-1` or on the page. See [Agent loop](agent-loop.md) and [GUI](gui.md). When the process exits on its own, the entry stays and records the exit code. The model is not given another result.
+
+Stopping a running command kills its process tree and returns `stopped bg-1`. On Windows that is `taskkill /F /T` for the shell's pid. On POSIX the signal goes to the process group. An entry that has already exited is removed without a signal and the result is `cleared bg-1`. A stop removes the entry in both cases: `stopped` means a running process was signalled, and `cleared` means it had already exited. An unknown id returns `error: no background command {id}`. The tool stops one id. It does not stop every entry.
+
+`/jobs` and `/stop` are host commands. They are not sent to the model. They use the same stop as a call that passes `id`. `/stop` with no id stops every entry. The command word is exact after strip, the way `/reset` is exact.
+
+| Command | Output |
+| --- | --- |
+| `/jobs`, and nothing is listed | `background: (none)` |
+| `/jobs` | One block per entry, in start order. The first line is `bg-1 running` or `bg-1 exited 1`. The second line is the command. A blank line separates blocks. |
+| `/jobs bg-1` | That entry's block. When the captured text is non-empty, a blank line and then that text. |
+| `/stop`, and nothing is listed | `background: (none)` |
+| `/stop` | One line per entry, in start order: `stopped bg-1` when it was running, `cleared bg-1` when it had exited. |
+| `/stop bg-1`, and it is running | `stopped bg-1` |
+| `/stop bg-1`, and it has exited | `cleared bg-1` |
+| `/jobs` or `/stop` with an unknown id | `error: no background command {id}` |
+
+The id is the single argument after the command. `/stop bg-1 extra` looks up `bg-1 extra` and takes the unknown-id row.
+
+`/reset` does not stop a background command. The list is not written to the session file. A new Foo AI process starts with an empty list, and a conversation after `/reset` is not told what is still running. Switching workspace stops every background command, then loads the other folder. A graceful exit stops them too; a crash or forced kill can leave them running. Interrupting a request, with Ctrl-C at the CLI or the request Stop on the page, does not stop them. The background list's Stop does.
+
+A skill shell rejects `background: true` with `error: background is not allowed for this skill` and rejects `id` with `error: id is not allowed for this skill`. The `id` check comes first: when both are set, the `id` error is the one returned. Neither call starts or stops a process. See [Skills](skills.md).
 
 ## todo_write
 

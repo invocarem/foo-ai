@@ -83,7 +83,7 @@ The repair is written to disk when the next request is saved. Quitting without s
 
 ## Reset
 
-`/reset` moves the active file to `.foo-ai/session-YYYYMMDD-HHMMSS.jsonl`, using local time. If that name exists, use `-2`, then `-3`, and so on: `session-20261123-140000-2.jsonl`. The in-memory conversation becomes a new system prompt only. No new session file is created until the next user message.
+`/reset` moves the active file to `.foo-ai/session-YYYYMMDD-HHMMSS.jsonl`, using local time. If that name exists, use `-2`, then `-3`, and so on: `session-20261123-140000-2.jsonl`. The in-memory conversation becomes a new system prompt only. No new session file is created until the next user message. A background command is not part of the session file, and `/reset` does not stop it. See [Tools](tools.md).
 
 With an archived file, print `Conversation cleared. Archived .foo-ai/session-YYYYMMDD-HHMMSS.jsonl.` Use forward slashes in that relative path. With no session file, print `Conversation cleared.`
 

@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import tomllib
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -44,7 +45,7 @@ from foo_ai.mcp import McpPool, advertise_name, render_tool_result
 from foo_ai.prompt import SYSTEM_PROMPT
 from foo_ai.session import Session
 from foo_ai.skill import RestrictedToolbox, command_allowed, load_skills, skills_banner, system_prompt
-from foo_ai.tools import TOOL_SCHEMAS, Toolbox, parse_arguments
+from foo_ai.tools import TOOL_SCHEMAS, Toolbox, format_jobs, parse_arguments
 from foo_ai.usage import compact, format_usage_line, parse_usage
 
 ECHO_MCP = Path(__file__).with_name("echo_mcp.py")
@@ -236,10 +237,29 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         self.assertIn("Foo AI · home · DeepSeek-V4.1-Flash-1017\n", result.stdout)
         self.assertIn("Workspace ", result.stdout)
-        self.assertIn("/exit to quit, /reset to clear the conversation.\n", result.stdout)
+        self.assertIn(
+            "/exit to quit, /reset to clear the conversation, /jobs to list background commands, /stop to stop one.\n",
+            result.stdout,
+        )
         self.assertIn("Skills: /explore, /review.\n", result.stdout)
         self.assertIn("\n> ", result.stdout)
         self.assertIn("Conversation cleared.\n", result.stdout)
+
+    def test_cli_prints_successful_background_results_in_full(self):
+        from foo_ai.cli import CliSink
+
+        stdout = io.StringIO()
+        sink = CliSink(False, False)
+        with mock.patch("sys.stdout", stdout):
+            sink.tool_result("shell", "started bg-1\ncmd")
+            sink.tool_result("shell", "stopped bg-1")
+            sink.tool_result("shell", "done\n[exit 0]")
+            sink.tool_result("shell", "error: no background command bg-9")
+        output = stdout.getvalue()
+        self.assertIn("started bg-1\ncmd", output)
+        self.assertIn("stopped bg-1", output)
+        self.assertEqual(output.count("← shell"), 2)
+        self.assertNotIn("error: no background command bg-9", output)
 
 
 class ConfigTests(unittest.TestCase):
@@ -925,6 +945,7 @@ class ToolTests(unittest.TestCase):
         self.box = Toolbox(self.workspace, confirm=lambda command: True)
 
     def tearDown(self):
+        self.box.close_jobs()
         self.tmp.cleanup()
 
     def test_schemas_match_the_spec(self):
@@ -935,6 +956,11 @@ class ToolTests(unittest.TestCase):
         )
         self.assertNotIn("required", TOOL_SCHEMAS[1]["function"]["parameters"])
         self.assertEqual(TOOL_SCHEMAS[0]["function"]["parameters"]["required"], ["path"])
+        self.assertNotIn("required", TOOL_SCHEMAS[6]["function"]["parameters"])
+        self.assertEqual(
+            list(TOOL_SCHEMAS[6]["function"]["parameters"]["properties"]),
+            ["command", "background", "id"],
+        )
 
     def test_argument_errors(self):
         self.assertEqual(
@@ -1142,6 +1168,107 @@ class ToolTests(unittest.TestCase):
         denied = Toolbox(self.workspace, confirm=lambda command: False)
         self.assertEqual(denied.run("shell", {"command": "echo hi"}), "error: command not approved")
         self.assertEqual(self.box.run("shell", {"command": "  "}), "error: command is required")
+
+    def test_shell_wait_dots_fill_on_exit_and_on_the_limit(self):
+        fast_dots: list[str] = []
+        fast = Toolbox(self.workspace, confirm=lambda command: True, shell_dots=fast_dots.append)
+        script = self.workspace / "say.py"
+        script.write_text("print(123)\n", encoding="utf-8", newline="\n")
+        command = f"\"{sys.executable}\" \"{script}\""
+        result = fast.run("shell", {"command": command})
+        self.assertIn("123", result)
+        self.assertEqual("".join(fast_dots), "\n..........\n")
+        slow_dots: list[str] = []
+        slow = Toolbox(self.workspace, confirm=lambda command: True, shell_dots=slow_dots.append)
+        with mock.patch("foo_ai.tools.SHELL_TIMEOUT_SECONDS", 0.4):
+            timed = slow.run(
+                "shell",
+                {"command": f"\"{sys.executable}\" -c \"import time; time.sleep(30)\""},
+            )
+        self.assertIn("timed out after 0.4 seconds", timed)
+        self.assertEqual("".join(slow_dots), "\n..........\n")
+        self.assertGreater(len(slow_dots), 1)
+
+    def test_shell_background_lifecycle_and_jobs_text(self):
+        script = self.workspace / "bg.py"
+        script.write_text(
+            "import time\nprint('ready', flush=True)\ntime.sleep(30)\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        command = f'"{sys.executable}" "{script}"'
+        started = self.box.run("shell", {"command": command, "background": True})
+        self.assertEqual(started, f"started bg-1\n{command}")
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            state = self.box.jobs_state()
+            if state and "ready" in state[0]["output"]:
+                break
+            time.sleep(0.05)
+        state = self.box.jobs_state()
+        self.assertEqual(len(state), 1)
+        self.assertEqual(state[0]["id"], "bg-1")
+        self.assertEqual(state[0]["status"], "running")
+        self.assertEqual(state[0]["command"], command)
+        self.assertIn("ready", state[0]["output"])
+        self.assertIn("bg-1 running\n", format_jobs(state))
+        self.assertIn("ready", format_jobs(state, "bg-1"))
+        self.assertEqual(self.box.run("shell", {"id": "bg-1"}), "stopped bg-1")
+        self.assertEqual(self.box.jobs_state(), [])
+        self.assertEqual(format_jobs([], None), "background: (none)")
+        self.assertEqual(format_jobs([], "bg-1"), "error: no background command bg-1")
+
+    def test_shell_background_exit_and_validation_order(self):
+        script = self.workspace / "quick.py"
+        script.write_text("print(123)\n", encoding="utf-8", newline="\n")
+        command = f'"{sys.executable}" "{script}"'
+        started = self.box.run("shell", {"command": command, "background": True})
+        self.assertTrue(started.startswith("started bg-1\n"))
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            state = self.box.jobs_state()
+            if state and state[0]["status"] == "exited":
+                break
+            time.sleep(0.05)
+        state = self.box.jobs_state()
+        self.assertEqual(state[0]["status"], "exited")
+        self.assertEqual(state[0]["exit"], 0)
+        self.assertIn("123", state[0]["output"])
+        self.assertIn("bg-1 exited 0\n", format_jobs(state))
+        self.assertEqual(self.box.run("shell", {"id": "bg-1"}), "cleared bg-1")
+        self.assertEqual(self.box.jobs_state(), [])
+        self.assertEqual(self.box.run("shell", {}), "error: command is required")
+        self.assertEqual(self.box.run("shell", {"id": "  "}), "error: id is required")
+        self.assertEqual(
+            self.box.run("shell", {"command": "x", "background": "yes"}),
+            "error: background must be a boolean",
+        )
+        self.assertTrue(self.box.run("shell", {"command": command, "background": True}).startswith("started bg-2\n"))
+        result = self.box.run("shell", {"id": "bg-2", "command": "x", "background": "yes"})
+        self.assertIn(result, {"stopped bg-2", "cleared bg-2"})
+        self.assertEqual(self.box.jobs_state(), [])
+
+    def test_shell_background_limit_and_close(self):
+        script = self.workspace / "sleep.py"
+        script.write_text("import time\ntime.sleep(30)\n", encoding="utf-8", newline="\n")
+        command = f'"{sys.executable}" "{script}"'
+        confirmed = []
+        box = Toolbox(self.workspace, lambda value: confirmed.append(value) or True)
+        self.addCleanup(box.close_jobs)
+        for number in range(1, 6):
+            self.assertTrue(
+                box.run("shell", {"command": command, "background": True}).startswith(
+                    f"started bg-{number}\n"
+                )
+            )
+        self.assertEqual(
+            box.run("shell", {"command": command, "background": True}),
+            "error: too many background commands; stop one first",
+        )
+        self.assertEqual(len(confirmed), 5)
+        self.assertEqual(len(box.jobs_state()), 5)
+        box.close_jobs()
+        self.assertEqual(box.jobs_state(), [])
 
     def test_todo_write_replaces_the_list(self):
         written = self.box.run(
@@ -2150,7 +2277,7 @@ class CliConfirmationTests(unittest.TestCase):
 
         class FakeAgent:
             def __init__(self, confirm):
-                self.toolbox = SimpleNamespace(skills={})
+                self.toolbox = SimpleNamespace(skills={}, close_jobs=lambda: None)
                 self.confirm = confirm
                 self.asked = []
 
@@ -2173,6 +2300,45 @@ class CliConfirmationTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(agent.asked, [("one", True), ("two", False)])
         self.assertEqual(stdout.getvalue().count("Auto-approve on"), 1)
+
+    def test_jobs_and_stop_commands(self):
+        from types import SimpleNamespace
+        from foo_ai.cli import _interactive
+
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            script = workspace / "sleep.py"
+            script.write_text(
+                "import time\nprint('ready', flush=True)\ntime.sleep(30)\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+            command = f'"{sys.executable}" "{script}"'
+            toolbox = Toolbox(workspace, lambda value: True)
+            self.addCleanup(toolbox.close_jobs)
+            self.assertTrue(
+                toolbox.run("shell", {"command": command, "background": True}).startswith(
+                    "started bg-1\n"
+                )
+            )
+            agent = SimpleNamespace(
+                toolbox=toolbox,
+                ask=lambda text: (_ for _ in ()).throw(AssertionError(text)),
+                reset=lambda: "Conversation cleared.",
+                run_slash=lambda *args: (_ for _ in ()).throw(AssertionError(args)),
+            )
+            stdin = io.StringIO("/jobs\n/stop\n/exit\n")
+            stdout = io.StringIO()
+            confirmer = Confirmer(True, stdin, stdout)
+            with mock.patch("builtins.input", side_effect=["/jobs", "/stop", "/exit"]):
+                with mock.patch("sys.stdout", stdout):
+                    code = _interactive(agent, confirmer)
+            output = stdout.getvalue()
+            self.assertEqual(code, 0)
+            self.assertIn("bg-1 running\n", output)
+            self.assertIn(command, output)
+            self.assertIn("stopped bg-1\n", output)
+            self.assertEqual(toolbox.jobs_state(), [])
 
 
 class CliIntegrationTests(unittest.TestCase):
@@ -2413,7 +2579,41 @@ class SkillTests(unittest.TestCase):
         box = RestrictedToolbox(Toolbox(self.workspace, confirm), ("shell",), (prefix,))
         self.assertIn("123", box.run("shell", {"command": command}))
         self.assertEqual(box.run("shell", {"command": "echo hi"}), "error: command is not allowed for this skill")
+        self.assertEqual(
+            box.run("shell", {"command": command, "background": True}),
+            "error: background is not allowed for this skill",
+        )
+        self.assertEqual(
+            box.run("shell", {"id": "bg-1"}),
+            "error: id is not allowed for this skill",
+        )
+        self.assertEqual(
+            box.run("shell", {"id": "bg-1", "command": command, "background": True}),
+            "error: id is not allowed for this skill",
+        )
+        self.assertEqual(
+            box.run("shell", {"command": command, "background": "yes"}),
+            "error: background must be a boolean",
+        )
+        self.assertIn("123", box.run("shell", {"command": command, "background": False}))
         self.assertEqual(box.run("edit_file", {}), "error: unknown tool 'edit_file'")
+
+    def test_stop_and_jobs_are_reserved(self):
+        for name in ("stop", "jobs"):
+            self._write_skill(
+                name,
+                f"---\nname: {name}\ndescription: Reserved.\nrun: inline\n---\n\nBody.\n",
+            )
+        catalog = load_skills(self.workspace)
+        self.assertEqual([skill.name for skill in catalog.entries], ["explore", "review"])
+        self.assertIn(
+            "Skill skipped: .foo-ai/skills/jobs/SKILL.md: name is reserved\n",
+            catalog.skipped,
+        )
+        self.assertIn(
+            "Skill skipped: .foo-ai/skills/stop/SKILL.md: name is reserved\n",
+            catalog.skipped,
+        )
 
     def test_subagent_stays_out_of_the_parent_session(self):
         agent, session, sink, client, catalog = self._agent(

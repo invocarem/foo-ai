@@ -60,7 +60,7 @@ The words of a one-shot prompt are joined with single spaces, then stripped by `
 | `--max-steps` | Model rounds for one request and for a subagent skill. Overrides `max_steps` in the config files. |
 | `--show-thinking` | Print `reasoning_content` as it streams, on standard error. |
 | `--verbose` | Print every tool result. Edits and new files print their result either way. |
-| `--yes` | Run shell commands without waiting for confirmation. It does not answer `ask`. |
+| `--yes` | Run shell commands without waiting for confirmation, including a background start. It does not answer `ask`, and a stop does not ask. |
 | `--provider` | Named provider to use. See [Provider](provider.md). |
 | `--version` | Print `Foo AI 0.1.0` and exit 0. |
 
@@ -70,14 +70,16 @@ Interactive commands, compared after strip:
 
 | Input | Effect |
 | --- | --- |
-| `/exit`, `/quit` | Leave the process with status 0. |
-| `/reset` | Archive the session file and start a new conversation. See [Session](session.md). |
+| `/exit`, `/quit` | Leave the process with status 0. A background command is stopped first. |
+| `/reset` | Archive the session file and start a new conversation. See [Session](session.md). A background command keeps running. |
+| `/jobs` and `/jobs bg-1` | List background commands. See [Tools](tools.md). |
+| `/stop` and `/stop bg-1` | Stop or clear background commands. See [Tools](tools.md). |
 | `/<skill>` and `/<skill> arguments` | Run a loaded skill. See [Skills](skills.md). The first token must be the slash name. |
 | empty line | Ignored. `ask` is not called. |
 
-Anything else, including `/reset now`, is a user message. A one-shot prompt is always a user message, including when it begins with `/review`.
+Anything else, including `/reset now`, is a user message. A `/jobs` or `/stop` line is the command in the table even when it carries an id, so it is not a user message. A one-shot prompt is always a user message, including when it begins with `/review`, `/jobs`, or `/stop`.
 
-At a shell confirmation, `a` or `all` approves that command and the rest of the current request. The next request asks again. See [Tools](tools.md).
+At a shell confirmation, `a` or `all` approves that command and every later shell command in the current request, including a background start. The next request asks again. A stop does not ask. See [Tools](tools.md).
 
 Exit codes:
 
@@ -99,7 +101,7 @@ Startup order, after MCP connect:
 2. The session note, only when load or a broken file produced one.
 3. `Foo AI · {provider name} · {model}` on standard output.
 4. One MCP line per enabled server, on standard output. Disabled servers print nothing. See [MCP](mcp.md).
-5. Interactive only: `Workspace {resolved path}` and then `/exit to quit, /reset to clear the conversation.` The path uses the platform's usual string form. When at least one skill is loaded, print `Skills: /explore, /review.` on the next line, with every loaded slash name in catalog order. A one-shot run does not print these lines.
+5. Interactive only: `Workspace {resolved path}` and then `/exit to quit, /reset to clear the conversation, /jobs to list background commands, /stop to stop one.` The path uses the platform's usual string form. When at least one skill is loaded, print `Skills: /explore, /review.` on the next line, with every loaded slash name in catalog order. A one-shot run does not print these lines.
 
 The interactive prompt is a newline, then `> `.
 
@@ -111,12 +113,15 @@ The CLI prints stream events. It does not print `ask`'s return value a second ti
 | Reasoning | Standard error, each chunk, only with `--show-thinking`. |
 | `\n→ {tool name}` | Standard output when the first non-empty name fragment for that tool call arrives. If `--show-thinking`, print a newline on standard error first. The executed name is the full concatenation, which can be longer than this line when the server splits the name. |
 | Shell confirmation | Standard output, from the CLI, before the tool result. See [Tools](tools.md). |
+| Foreground `shell` wait | Standard output, ten dots. One every 12 seconds, then the rest when the command ends or the 120 second limit is reached. See [Tools](tools.md). |
 | `Auto-approve on for the rest of this request.` | Standard output when `a` or `all` answers a shell confirmation. See [Tools](tools.md). |
 | `ask` choices | Standard output, from the CLI, before the tool result, only when stdin is a terminal. See [Tools](tools.md). |
 | Task list | Standard output, when `todo_write` succeeds and when a clear drops a non-empty list. See [Tools](tools.md). |
 | Result of `edit_file` and `write_file` | Standard output, always. |
+| Result of a successful `shell` background start or stop | Standard output, always. A foreground `shell` result uses the `← shell` line below. |
+| `/jobs` and `/stop` | Standard output. See [Tools](tools.md). |
 | Full result of any tool | Standard output, with `--verbose`. |
-| `← {tool name} ({N} chars)` | Standard output for the other tools when `--verbose` is off. `N` is the character length of the result string. |
+| `← {tool name} ({N} chars)` | Standard output for the other tools when `--verbose` is off. `N` is the character length of the result string. A successful `shell` background start or stop is the full result above, not this line. |
 | `\nCompressed old tool results.` | Standard error, when compression rewrites at least one stored tool result. |
 | `\nSummarizing earlier turns.` | Standard error, when a summary call starts. |
 | `\nSummary skipped: {ChatError}` | Standard error, when that call fails. |

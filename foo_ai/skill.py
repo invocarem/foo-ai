@@ -11,7 +11,7 @@ from foo_ai.session import Session
 
 _NAME = re.compile(r"^[a-z][a-z0-9]*(-[a-z0-9]+)*$")
 _KEY = re.compile(r"^[a-z][a-z0-9-]*$")
-_RESERVED = {"exit", "quit", "reset"}
+_RESERVED = {"exit", "quit", "reset", "stop", "jobs"}
 _TOOL_ORDER = ("read_file", "list_dir", "glob", "grep", "write_file", "edit_file", "shell")
 _DEFAULT_TOOLS = ("read_file", "list_dir", "glob", "grep")
 _FORBIDDEN = set("|;&<>`$()\r\n")
@@ -156,6 +156,13 @@ class RestrictedToolbox:
         args = parse_arguments(raw)
         if isinstance(args, str):
             return args
+        if "id" in args:
+            return "error: id is not allowed for this skill"
+        background = args.get("background", False)
+        if background is True:
+            return "error: background is not allowed for this skill"
+        if not isinstance(background, bool):
+            return "error: background must be a boolean"
         command = args.get("command")
         if not isinstance(command, str) or command.strip() == "":
             return "error: command is required"
@@ -225,14 +232,14 @@ def load_skills(workspace: Path, root: Path | None = None) -> SkillCatalog:
     return SkillCatalog(entries, skipped)
 
 
-def run_subagent(skill: Skill, arguments: str, *, provider, client, sink, workspace: Path, confirm, max_steps: int) -> str:
+def run_subagent(skill: Skill, arguments: str, *, provider, client, sink, workspace: Path, confirm, max_steps: int, shell_dots=None) -> str:
     from foo_ai.agent import Agent
     from foo_ai.tools import Toolbox
 
     session = MemorySession(skill.body)
     verbose = bool(getattr(sink, "verbose", False))
     child_sink = ChildSink(sink, skill.name, verbose)
-    inner = Toolbox(workspace, confirm)
+    inner = Toolbox(workspace, confirm, shell_dots=shell_dots)
     box = RestrictedToolbox(inner, skill.tools, skill.shell)
     agent = Agent(
         provider=provider,

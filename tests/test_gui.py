@@ -408,6 +408,7 @@ class GuiServerTests(unittest.TestCase):
         self.assertEqual(state["status"], "idle")
         self.assertFalse(state["yes"])
         self.assertEqual(state["notify"], {"enabled": False, "topic": ""})
+        self.assertEqual(state["background"], [])
 
     def test_a_skill_context_line_moves_the_meter(self):
         self.hub.sink.status("\ncontext 58.4K/1M · usage total 58400 10\n")
@@ -485,6 +486,59 @@ class GuiServerTests(unittest.TestCase):
         self.assertFalse(results[0]["full"])
         self.assertEqual(results[0]["chars"], len(results[0]["text"]))
         self.assertIn("confirm_done", kinds(events))
+
+    def test_background_shell_state_events_and_stop_api(self):
+        script = self.workspace / "bg.py"
+        script.write_text(
+            "import time\nprint('ready', flush=True)\ntime.sleep(30)\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        command = f'"{sys.executable}" "{script}"'
+        self.addCleanup(self.hub.agent.toolbox.close_jobs)
+        self.hub.set_settings(yes=True)
+        started = self.hub.agent.toolbox.run("shell", {"command": command, "background": True})
+        self.assertTrue(started.startswith("started bg-1\n"))
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            state = get_json(self.base, "/api/state")
+            if state["background"] and "ready" in state["background"][0]["output"]:
+                break
+            time.sleep(0.05)
+        state = get_json(self.base, "/api/state")
+        self.assertEqual(len(state["background"]), 1)
+        self.assertEqual(state["background"][0]["id"], "bg-1")
+        self.assertEqual(state["background"][0]["status"], "running")
+        self.assertIn("ready", state["background"][0]["output"])
+        payload = get_json(self.base, "/api/events?after=0")
+        self.assertTrue(any(event["kind"] == "background" for event in payload["events"]))
+        self.assertEqual(payload["background"][0]["id"], "bg-1")
+        status, body = request(self.base, "/api/shell/stop", {"id": "bg-1"})
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {"ok": True, "stopped": ["bg-1"], "cleared": []})
+        self.assertEqual(get_json(self.base, "/api/state")["background"], [])
+        status, body = request(self.base, "/api/shell/stop", {"id": "bg-9"})
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {"ok": False, "error": "no background command bg-9"})
+
+    def test_a_background_shell_start_is_a_full_tool_result(self):
+        script = self.workspace / "quick.py"
+        script.write_text("print(123)\n", encoding="utf-8", newline="\n")
+        command = f'"{sys.executable}" "{script}"'
+        self.addCleanup(self.hub.agent.toolbox.close_jobs)
+        self.hub.set_settings(yes=True)
+        self.client.rounds = [
+            tool_call("shell", {"command": command, "background": True}),
+            answer("started"),
+        ]
+        request(self.base, "/api/ask", {"text": "start it"})
+        _, events = poll(self.base, finished)
+        results = [event for event in events if event["kind"] == "tool_result"]
+        self.assertTrue(results[0]["full"])
+        self.assertIn("started bg-1", results[0]["text"])
+        state = get_json(self.base, "/api/state")
+        if state["background"]:
+            request(self.base, "/api/shell/stop", {"id": state["background"][0]["id"]})
 
     def test_an_edit_result_is_always_shown_in_full(self):
         (self.workspace / "note.txt").write_text("one\ntwo\n", encoding="utf-8", newline="\n")
