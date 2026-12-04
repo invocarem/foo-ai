@@ -66,6 +66,14 @@ The words of a one-shot prompt are joined with single spaces, then stripped by `
 
 An unknown flag is an argparse error and exits 2.
 
+A second launch in the same workspace does not start. It prints
+
+```text
+Foo AI is already running in /path/to/workspace
+```
+
+on standard error and exits 1, before the configuration is read and before any MCP server starts. The lock is `<workspace>/.foo-ai/cli.lock`, and the path in the line is the resolved workspace. The process holds the lock for its life, the operating system releases it when the process exits, including after a crash, and another workspace is another lock. A lock file that cannot be opened prints `cannot lock the workspace: {error}` and exits 1.
+
 Interactive commands, compared after strip:
 
 | Input | Effect |
@@ -87,6 +95,7 @@ Exit codes:
 | --- | --- |
 | One-shot answer, `/exit`, `/quit`, EOF at the prompt, Ctrl-C at the prompt | 0 |
 | `ChatError` or Ctrl-C during a one-shot request, config error, Ctrl-C while MCP servers start | 1 |
+| Second launch in the same workspace, lock file that cannot be opened | 1 |
 | argparse error | 2 |
 
 Ctrl-C during an interactive request prints a newline and `Interrupted.` on standard output, then returns to the prompt. It does not exit. Ctrl-C or EOF while waiting for the prompt prints a newline and exits 0. A one-shot Ctrl-C prints a newline and the exception text on standard error; `KeyboardInterrupt` has empty text, so that is only a blank line, then status 1.

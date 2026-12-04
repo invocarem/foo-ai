@@ -10,6 +10,7 @@ from pathlib import Path
 from foo_ai.agent import Agent
 from foo_ai.client import ChatError, Client
 from foo_ai.config import ConfigError, load_config
+from foo_ai.lock import FileLock
 from foo_ai.mcp import McpPool
 from foo_ai.session import Session
 from foo_ai.skill import load_skills, match_slash, skills_banner, system_prompt
@@ -91,6 +92,27 @@ def main(argv: list[str] | None = None) -> int:
         sys.stderr.write("max_steps must be a positive integer\n")
         return 1
     workspace = Path(args.workspace).expanduser().resolve() if args.workspace else Path.cwd().resolve()
+    # One launch per workspace. A second one would share the transcript file
+    # and the model, so it is refused here rather than left to hang on its
+    # first prompt. The operating system releases the lock when this process
+    # exits, including after a crash, so the file left behind holds nothing.
+    lock = FileLock(workspace / ".foo-ai" / "cli.lock")
+    try:
+        acquired = lock.acquire()
+    except OSError as exc:
+        sys.stderr.write(f"cannot lock the workspace: {exc}\n")
+        return 1
+    if not acquired:
+        sys.stderr.write(f"Foo AI is already running in {workspace}\n")
+        return 1
+    try:
+        return _run(args, workspace)
+    finally:
+        lock.release()
+
+
+def _run(args, workspace: Path) -> int:
+    """The launch itself, in the workspace this process holds the lock for."""
     try:
         config = load_config(args.provider, workspace=workspace)
     except ConfigError as exc:

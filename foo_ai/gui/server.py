@@ -41,6 +41,7 @@ from urllib.parse import parse_qs, urlsplit
 from foo_ai import __version__
 from foo_ai.config import ConfigError, load_page_workspace, user_config_path
 from foo_ai.gui.hub import KEEP_KEY, Hub
+from foo_ai.lock import FileLock
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 0
@@ -385,7 +386,7 @@ class GuiLock:
 
     def __init__(self, directory: Path):
         self.directory = Path(directory)
-        self._handle = None
+        self._lock = FileLock(self.directory / "gui.lock")
 
     def acquire(self) -> str | None:
         """Hold the lock, or return the URL of the server that already holds it.
@@ -393,15 +394,9 @@ class GuiLock:
         An empty string means another launch holds the lock and has not
         published its URL yet.
         """
-        self.directory.mkdir(parents=True, exist_ok=True)
-        handle = _open_lock(self.directory / "gui.lock")
-        try:
-            _try_lock(handle)
-        except OSError:
-            handle.close()
-            return _read_served_url(self.directory)
-        self._handle = handle
-        return None
+        if self._lock.acquire():
+            return None
+        return _read_served_url(self.directory)
 
     def publish(self, url: str) -> None:
         target = self.directory / "gui.url"
@@ -410,41 +405,12 @@ class GuiLock:
         temporary.replace(target)
 
     def release(self) -> None:
-        handle = self._handle
-        self._handle = None
         for name in ("gui.url", "gui.url.tmp"):
             try:
                 (self.directory / name).unlink()
             except OSError:
                 pass
-        if handle is not None:
-            handle.close()
-
-
-def _open_lock(path: Path):
-    try:
-        return path.open("r+b")
-    except FileNotFoundError:
-        return path.open("w+b")
-
-
-def _try_lock(handle) -> None:
-    """Take a non-blocking exclusive lock, or raise ``OSError`` when it is held."""
-    if os.name == "nt":
-        import msvcrt
-
-        # Windows will not lock a region past the end of an empty file, so the
-        # lock file always has one byte before the region is claimed.
-        handle.seek(0, os.SEEK_END)
-        if handle.tell() == 0:
-            handle.write(b"\0")
-            handle.flush()
-        handle.seek(0)
-        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-        return
-    import fcntl
-
-    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self._lock.release()
 
 
 def _read_served_url(directory: Path) -> str:

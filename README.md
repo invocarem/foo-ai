@@ -34,6 +34,8 @@ python -m foo_ai --version
 
 That prints `Foo AI 0.1.0`.
 
+A second `foo-ai` in the same workspace does not start. It prints `Foo AI is already running in <workspace>` on standard error and exits 1, so a launch you forgot to close fails at once instead of hanging on its first prompt. The lock is `.foo-ai/cli.lock`: the operating system releases it when the process exits, including after a crash, and a different workspace is a different lock.
+
 Optional install so the `foo-ai` command is on your path:
 
 ```sh

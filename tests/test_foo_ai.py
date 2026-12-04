@@ -262,6 +262,94 @@ class PackageTests(unittest.TestCase):
         self.assertNotIn("error: no background command bg-9", output)
 
 
+class LockTests(unittest.TestCase):
+    """One launch per workspace: a second one stops instead of hanging."""
+
+    def start_cli(self, workspace: Path):
+        """Start the interactive CLI and wait until it is ready for a prompt."""
+        child = subprocess.Popen(
+            [sys.executable, "-m", "foo_ai"],
+            cwd=workspace,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            env=clean_env(),
+        )
+        while True:
+            line = child.stdout.readline()
+            if line == "" or line.startswith("Workspace "):
+                break
+        if child.poll() is not None:
+            self.fail(child.communicate()[1])
+        return child
+
+    @staticmethod
+    def stop_cli(child) -> None:
+        if child.poll() is None:
+            child.terminate()
+        try:
+            child.communicate(timeout=15)
+        except subprocess.TimeoutExpired:  # pragma: no cover - defensive
+            child.kill()
+            child.communicate()
+
+    def test_a_second_acquire_is_refused_until_the_first_releases(self):
+        from foo_ai.lock import FileLock
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / ".foo-ai" / "cli.lock"
+            first = FileLock(path)
+            second = FileLock(path)
+            self.assertTrue(first.acquire())
+            try:
+                self.assertFalse(second.acquire())
+            finally:
+                first.release()
+            self.assertTrue(second.acquire())
+            second.release()
+            self.assertTrue(path.is_file())
+
+    def test_a_lock_file_that_cannot_be_opened_exits_one(self):
+        stderr = io.StringIO()
+        with tempfile.TemporaryDirectory() as directory:
+            with mock.patch("foo_ai.cli.FileLock.acquire", side_effect=OSError("denied")), mock.patch(
+                "sys.stderr", stderr
+            ):
+                code = main(["--workspace", directory])
+        self.assertEqual(code, 1)
+        self.assertEqual(stderr.getvalue(), "cannot lock the workspace: denied\n")
+
+    def test_a_second_launch_in_the_workspace_exits_one(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            child = self.start_cli(workspace)
+            try:
+                self.assertTrue((workspace / ".foo-ai" / "cli.lock").is_file())
+                second = run_cli([], workspace, stdin="")
+            finally:
+                self.stop_cli(child)
+        self.assertEqual(second.returncode, 1, second.stderr)
+        self.assertEqual(
+            second.stderr,
+            f"Foo AI is already running in {workspace.resolve()}\n",
+        )
+        self.assertNotIn("Foo AI ·", second.stdout)
+        self.assertNotIn("\n> ", second.stdout)
+
+    def test_another_workspace_still_starts(self):
+        with tempfile.TemporaryDirectory() as running, tempfile.TemporaryDirectory() as other:
+            child = self.start_cli(Path(running))
+            try:
+                result = run_cli([], Path(other), stdin="/exit\n")
+            finally:
+                self.stop_cli(child)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Workspace ", result.stdout)
+        self.assertIn("\n> ", result.stdout)
+
+
 class ConfigTests(unittest.TestCase):
     def setUp(self):
         self._env = os.environ.copy()

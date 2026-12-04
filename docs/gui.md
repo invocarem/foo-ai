@@ -34,6 +34,9 @@ so a caller waiting for its own `foo-ai-desktop:` line does not wait for a
 server that will not start. `FOO_AI_CONFIG_DIR` names the directory the lock
 lives in. A different directory is a different server.
 
+The page's lock is its own, `gui.lock` in the settings directory; it is not the
+CLI's `.foo-ai/cli.lock`, so each program keeps its own one-at-a-time rule.
+
 ## Flags
 
 | Flag | Effect |
