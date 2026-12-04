@@ -32,7 +32,14 @@ from foo_ai.config import (
     valid_topic,
 )
 from foo_ai.gui.hub import Hub, usage_from_line
-from foo_ai.gui.notify import (
+from foo_ai.gui.server import (
+    STATIC,
+    build_parser,
+    make_server,
+    refuse_extra_server,
+    resolve_workspace,
+)
+from foo_ai.notify import (
     NotifyError,
     _RefuseRedirect,
     compose,
@@ -42,14 +49,7 @@ from foo_ai.gui.notify import (
     question_text,
     random_topic,
 )
-from foo_ai.gui.server import (
-    STATIC,
-    build_parser,
-    make_server,
-    refuse_extra_server,
-    resolve_workspace,
-)
-from foo_ai.gui.words import WORDS
+from foo_ai.words import WORDS
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -1856,7 +1856,7 @@ class NotifyMessageTests(unittest.TestCase):
     """The message shape and the topic, with no server and no ntfy.sh."""
 
     def test_a_made_topic_joins_three_distinct_words(self):
-        with mock.patch("foo_ai.gui.notify.WORDS", ("one", "two", "three", "four")):
+        with mock.patch("foo_ai.notify.WORDS", ("one", "two", "three", "four")):
             made = random_topic()
         self.assertTrue(made.startswith("foo-ai-"))
         words = made[len("foo-ai-") :].split("-")
@@ -1917,7 +1917,7 @@ class NotifyMessageTests(unittest.TestCase):
                 return Response()
 
         opener = Opener()
-        with mock.patch("foo_ai.gui.notify.urllib.request.build_opener", return_value=opener):
+        with mock.patch("foo_ai.notify.urllib.request.build_opener", return_value=opener):
             post_ntfy("foo-abc", "Foo AI is ready", "hello", "white_check_mark")
         self.assertEqual(opener.request.full_url, "https://ntfy.sh/foo-abc")
         self.assertEqual(opener.request.data, b"hello")
@@ -1937,7 +1937,7 @@ class NotifyMessageTests(unittest.TestCase):
             )
 
         opener.open = refuse
-        with mock.patch("foo_ai.gui.notify.urllib.request.build_opener", return_value=opener):
+        with mock.patch("foo_ai.notify.urllib.request.build_opener", return_value=opener):
             with self.assertRaises(NotifyError) as caught:
                 post_ntfy("foo-secret", "Foo AI", "hello", "white_check_mark")
         self.assertEqual(str(caught.exception), "HTTP 429")
@@ -1947,7 +1947,7 @@ class NotifyMessageTests(unittest.TestCase):
             raise urllib.error.URLError("https://ntfy.sh/foo-secret timed out")
 
         opener.open = down
-        with mock.patch("foo_ai.gui.notify.urllib.request.build_opener", return_value=opener):
+        with mock.patch("foo_ai.notify.urllib.request.build_opener", return_value=opener):
             with self.assertRaises(NotifyError) as caught:
                 post_ntfy("foo-secret", "Foo AI", "hello", "white_check_mark")
         self.assertEqual(str(caught.exception), "the notification server did not answer")
@@ -1967,9 +1967,9 @@ class NotifyMessageTests(unittest.TestCase):
 
     def test_an_empty_store_falls_back_to_a_platform_bundle(self):
         store = _FakeStore(present={"/second/ca.pem"})
-        with mock.patch("foo_ai.gui.notify._context", None), mock.patch(
-            "foo_ai.gui.notify._CA_BUNDLES", ("/first/ca.pem", "/second/ca.pem")
-        ), mock.patch("foo_ai.gui.notify.ssl.create_default_context", return_value=store):
+        with mock.patch("foo_ai.notify._context", None), mock.patch(
+            "foo_ai.notify._CA_BUNDLES", ("/first/ca.pem", "/second/ca.pem")
+        ), mock.patch("foo_ai.notify.ssl.create_default_context", return_value=store):
             context = https_context()
             again = https_context()
         self.assertIs(context, store)
@@ -1979,9 +1979,9 @@ class NotifyMessageTests(unittest.TestCase):
 
     def test_a_build_with_its_own_store_keeps_it(self):
         store = _FakeStore(present={"/first/ca.pem"}, cas=120)
-        with mock.patch("foo_ai.gui.notify._context", None), mock.patch(
-            "foo_ai.gui.notify._CA_BUNDLES", ("/first/ca.pem",)
-        ), mock.patch("foo_ai.gui.notify.ssl.create_default_context", return_value=store):
+        with mock.patch("foo_ai.notify._context", None), mock.patch(
+            "foo_ai.notify._CA_BUNDLES", ("/first/ca.pem",)
+        ), mock.patch("foo_ai.notify.ssl.create_default_context", return_value=store):
             context = https_context()
         self.assertIs(context, store)
         self.assertEqual(store.loaded, [])
@@ -1992,7 +1992,7 @@ class NotifyMessageTests(unittest.TestCase):
         opener.open.side_effect = urllib.error.URLError(
             ssl.SSLCertVerificationError(1, "certificate verify failed")
         )
-        with mock.patch("foo_ai.gui.notify.urllib.request.build_opener", return_value=opener):
+        with mock.patch("foo_ai.notify.urllib.request.build_opener", return_value=opener):
             with self.assertRaises(NotifyError) as caught:
                 post_ntfy("foo-secret", "Foo AI", "hello", "white_check_mark")
         self.assertEqual(

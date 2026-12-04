@@ -42,6 +42,7 @@ from foo_ai.config import (
 )
 from foo_ai.context import Context, transcript_chars
 from foo_ai.mcp import McpPool, advertise_name, render_tool_result
+from foo_ai.notify import Notifier, NotifyError
 from foo_ai.prompt import SYSTEM_PROMPT
 from foo_ai.session import Session
 from foo_ai.skill import RestrictedToolbox, command_allowed, load_skills, skills_banner, system_prompt
@@ -2427,6 +2428,265 @@ class CliConfirmationTests(unittest.TestCase):
             self.assertIn(command, output)
             self.assertIn("stopped bg-1\n", output)
             self.assertEqual(toolbox.jobs_state(), [])
+
+
+class CliNotifyTests(unittest.TestCase):
+    """The console program's four phone moments, and the flag that turns them on."""
+
+    class Recorder:
+        """A notifier stand-in that records the moment and its text."""
+
+        def __init__(self):
+            self.calls = []
+
+        def ready(self, text):
+            self.calls.append(("ready", text))
+
+        def error(self, text):
+            self.calls.append(("error", text))
+
+        def approval(self, command):
+            self.calls.append(("approval", command))
+
+        def question(self, questions):
+            self.calls.append(("question", [item["question"] for item in questions]))
+
+    class Tty(io.StringIO):
+        def isatty(self) -> bool:
+            return True
+
+    def test_notify_flags_and_the_default(self):
+        parser = build_parser()
+        self.assertFalse(parser.parse_args([]).notify)
+        self.assertTrue(parser.parse_args(["--notify"]).notify)
+        self.assertFalse(parser.parse_args(["--no-notify"]).notify)
+        self.assertIsNone(parser.parse_args([]).config)
+        self.assertEqual(parser.parse_args(["--config", "page.toml"]).config, "page.toml")
+        with mock.patch("sys.stderr", io.StringIO()):
+            with self.assertRaises(SystemExit) as caught:
+                parser.parse_args(["--notify", "--no-notify"])
+        self.assertEqual(caught.exception.code, 2)
+
+    def test_make_notifier_is_off_without_the_flag(self):
+        from foo_ai.cli import make_notifier
+
+        self.assertIsNone(make_notifier(False))
+
+    def test_make_notifier_reads_the_stored_topic(self):
+        from foo_ai.cli import make_notifier
+
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "foo-ai.toml").write_text(
+                '[notify]\nenabled = true\ntopic = "foo-quiet-otter-lantern"\n',
+                encoding="utf-8",
+                newline="\n",
+            )
+            with mock.patch.dict(os.environ, {"FOO_AI_CONFIG_DIR": directory}):
+                notifier = make_notifier(True)
+        self.assertIsNotNone(notifier)
+        self.assertEqual(notifier.topic, "foo-quiet-otter-lantern")
+
+    def test_make_notifier_reads_the_named_config(self):
+        from foo_ai.cli import make_notifier
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "page.toml"
+            path.write_text('[notify]\ntopic = "foo-abc"\n', encoding="utf-8", newline="\n")
+            notifier = make_notifier(True, str(path))
+        self.assertIsNotNone(notifier)
+        self.assertEqual(notifier.topic, "foo-abc")
+
+    def test_make_notifier_without_a_topic_prints_one_line(self):
+        from foo_ai.cli import make_notifier
+
+        stderr = io.StringIO()
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "foo-ai.toml").write_text(
+                "[notify]\nenabled = true\n", encoding="utf-8", newline="\n"
+            )
+            with mock.patch.dict(os.environ, {"FOO_AI_CONFIG_DIR": directory}), mock.patch(
+                "sys.stderr", stderr
+            ):
+                self.assertIsNone(make_notifier(True))
+        self.assertEqual(stderr.getvalue(), "notification has no topic\n")
+
+    def test_make_notifier_with_a_broken_settings_file_prints_the_error(self):
+        from foo_ai.cli import make_notifier
+
+        stderr = io.StringIO()
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "foo-ai.toml").write_text("this is not toml {\n", encoding="utf-8")
+            with mock.patch.dict(os.environ, {"FOO_AI_CONFIG_DIR": directory}), mock.patch(
+                "sys.stderr", stderr
+            ):
+                self.assertIsNone(make_notifier(True))
+        self.assertIn("foo-ai.toml", stderr.getvalue())
+
+    def test_confirmer_notifies_only_when_it_waits(self):
+        recorder = self.Recorder()
+        self.assertTrue(
+            Confirmer(True, self.Tty(""), io.StringIO(), notifier=recorder)("one")
+        )
+        self.assertFalse(
+            Confirmer(False, io.StringIO("a\n"), io.StringIO(), notifier=recorder)("two")
+        )
+        self.assertEqual(recorder.calls, [])
+        confirm = Confirmer(False, self.Tty("a\ny\n"), io.StringIO(), notifier=recorder)
+        self.assertTrue(confirm("three"))
+        self.assertTrue(confirm("four"))
+        self.assertEqual(recorder.calls, [("approval", "three")])
+
+    def test_asker_notifies_only_on_a_terminal(self):
+        from foo_ai.cli import make_asker
+
+        recorder = self.Recorder()
+        questions = [
+            {
+                "id": "q1",
+                "header": "Library",
+                "question": "Which one?",
+                "options": [{"label": "a"}, {"label": "b"}],
+                "multiSelect": False,
+            }
+        ]
+        with mock.patch("sys.stdin", io.StringIO("")):
+            self.assertIsNone(make_asker(recorder)(questions))
+        self.assertEqual(recorder.calls, [])
+        stdout = io.StringIO()
+        with mock.patch("sys.stdin", self.Tty("1\n")), mock.patch("sys.stdout", stdout):
+            answers = make_asker(recorder)(questions)
+        self.assertEqual(answers, [{"id": "q1", "selected": ["a"]}])
+        self.assertEqual(recorder.calls, [("question", ["Which one?"])])
+
+    def test_one_shot_notifies_ready_and_error(self):
+        from foo_ai.cli import _one_shot
+
+        recorder = self.Recorder()
+
+        class FakeAgent:
+            def __init__(self, failure=None):
+                self.failure = failure
+
+            def ask(self, text):
+                if self.failure is not None:
+                    raise ChatError(self.failure)
+                return "ok"
+
+        with mock.patch("sys.stdout", io.StringIO()), mock.patch("sys.stderr", io.StringIO()):
+            self.assertEqual(_one_shot(FakeAgent(), "hi", recorder), 0)
+            self.assertEqual(_one_shot(FakeAgent("no server"), "hi", recorder), 1)
+        self.assertEqual(recorder.calls, [("ready", "hi"), ("error", "no server")])
+
+    def test_interactive_notifies_ready_error_and_a_slash(self):
+        from types import SimpleNamespace
+        from foo_ai.cli import _interactive
+
+        recorder = self.Recorder()
+
+        class FakeAgent:
+            def __init__(self):
+                self.toolbox = SimpleNamespace(
+                    skills={"review": object()}, close_jobs=lambda: None
+                )
+
+            def ask(self, text):
+                if text == "bad":
+                    raise ChatError("no server")
+
+            def run_slash(self, command, name, arguments):
+                return "done" if arguments else None
+
+            def reset(self):
+                return "Conversation cleared."
+
+        lines = ["one", "bad", "/review x", "/review", "/exit"]
+        with mock.patch("builtins.input", side_effect=lines):
+            with mock.patch("sys.stdout", io.StringIO()), mock.patch("sys.stderr", io.StringIO()):
+                code = _interactive(FakeAgent(), Confirmer(True, io.StringIO(""), io.StringIO()), recorder)
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            recorder.calls,
+            [("ready", "one"), ("error", "no server"), ("ready", "/review x")],
+        )
+
+    def test_notifier_posts_the_page_messages(self):
+        sent = []
+        notifier = Notifier("foo-abc", send=lambda *args: sent.append(args))
+        notifier.ready("summarize the parser")
+        notifier.error("  no\nserver ")
+        notifier.approval("pytest -q")
+        notifier.question(
+            [
+                {"id": "q1", "question": "Which one?"},
+                {"id": "q2", "question": "  "},
+                {"id": "q3", "question": "Now?"},
+            ]
+        )
+        notifier.close()
+        self.assertEqual(
+            sorted(sent),
+            sorted(
+                [
+                    ("foo-abc", "Foo AI is ready", "summarize the parser", "white_check_mark"),
+                    ("foo-abc", "Foo AI hit an error", "no server", "warning"),
+                    ("foo-abc", "Foo AI needs approval", "pytest -q", "hourglass_flowing_sand"),
+                    ("foo-abc", "Foo AI has a question", "Which one? · Now?", "question"),
+                ]
+            ),
+        )
+
+    def test_notifier_failure_writes_one_line(self):
+        def refuse(*args):
+            raise NotifyError("HTTP 500")
+
+        def explode(*args):
+            raise RuntimeError("boom")
+
+        stderr = io.StringIO()
+        with mock.patch("sys.stderr", stderr):
+            notifier = Notifier("foo-abc", send=refuse)
+            notifier.ready("hi")
+            notifier.close()
+            self.assertEqual(stderr.getvalue(), "notification failed: HTTP 500\n")
+            stderr.seek(0)
+            stderr.truncate()
+            notifier = Notifier("foo-abc", send=explode)
+            notifier.ready("hi")
+            notifier.close()
+            self.assertEqual(stderr.getvalue(), "notification failed\n")
+
+    def test_notify_flag_posts_the_ready_message(self):
+        def reply(body, requests):
+            return 200, "text/event-stream", sse(
+                json.dumps({"choices": [{"delta": {"content": "Done."}}]})
+            )
+
+        server = HttpScript(reply)
+        port = server.start_and_port()
+        self.addCleanup(server.stop)
+        sent = []
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as empty:
+            settings = Path(directory) / "page.toml"
+            settings.write_text(
+                '[notify]\nenabled = true\ntopic = "foo-abc"\n',
+                encoding="utf-8",
+                newline="\n",
+            )
+            env = {
+                "FOO_AI_CONFIG_DIR": empty,
+                "FOO_AI_BASE_URL": f"http://127.0.0.1:{port}/v1",
+                "FOO_AI_MODEL": "test-model",
+            }
+            with mock.patch.dict(os.environ, env), mock.patch(
+                "foo_ai.notify.post_ntfy", side_effect=lambda *args: sent.append(args)
+            ), mock.patch("sys.stdout", stdout), mock.patch("sys.stderr", stderr):
+                code = main(
+                    ["--notify", "--config", str(settings), "--workspace", directory, "hi"]
+                )
+        self.assertEqual(code, 0, stderr.getvalue())
+        self.assertEqual(sent, [("foo-abc", "Foo AI is ready", "hi", "white_check_mark")])
 
 
 class CliIntegrationTests(unittest.TestCase):

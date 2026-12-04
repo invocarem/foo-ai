@@ -25,13 +25,13 @@ foo_ai/skills/explore/SKILL.md
 foo_ai/skills/review/SKILL.md
 foo_ai/mcp.py           # stdio MCP
 foo_ai/lock.py          # one launch per workspace
+foo_ai/notify.py        # ntfy.sh messages, and the CLI's sender
+foo_ai/words.py         # the words a new ntfy topic is built from
 foo_ai/usage.py         # usage parsing and the context line
 foo_ai/gui/__init__.py  # the desktop page: the console script target
 foo_ai/gui/__main__.py  # python -m foo_ai.gui
 foo_ai/gui/server.py    # loopback HTTP server and the JSON API
 foo_ai/gui/hub.py       # the agent, its event log, approvals, and cancel
-foo_ai/gui/notify.py    # the ntfy.sh message
-foo_ai/gui/words.py     # the words a new ntfy topic is built from
 foo_ai/gui/static/      # index.html, styles.css, app.js, favicon.svg
 desktop/                # Electron shell around the page
 ```
@@ -99,6 +99,8 @@ foo-ai.toml
 8. Run one prompt, or the interactive loop.
 
 The workspace used by every tool is that resolved path. `foo-ai.toml` is read from the launch directory. `<workspace>/.foo-ai.toml` is read from the workspace and only adjusts MCP servers. See [MCP](mcp.md).
+
+With `--notify`, the launch reads the `[notify]` topic from the page's settings file before the MCP servers start, and prints `notification has no topic` on standard error when there is no valid one. `--config` names that file; without it the user's configuration directory is read. See [Notification](notification.md).
 
 ## What the model must see
 

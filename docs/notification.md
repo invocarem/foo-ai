@@ -1,24 +1,27 @@
 # Notification
 
-The desktop page can tell a phone that a request needs someone. The message
-goes to [ntfy.sh](https://ntfy.sh), which delivers it to the ntfy app
-subscribed to the same topic. There is no account, no phone number, and no
-app of this project's. The CLI does not send a message, and its flags, printed
-text, and exit codes stay as they are.
+The desktop page and the console program can tell a phone that a request needs
+someone. The message goes to [ntfy.sh](https://ntfy.sh), which delivers it to
+the ntfy app subscribed to the same topic. There is no account, no phone
+number, and no app of this project's. Both read the topic from the same
+settings file, so the phone is subscribed once.
 
-The computer being muted is the reason this exists. The page sends while the
-setting is on, including when its window is in front. Focus does not gate it.
+The computer being muted is the reason this exists. The page sends while its
+setting is on, including when its window is in front, and focus does not gate
+it. The console program sends only when `--notify` is passed; the default is
+`--no-notify`.
 
 ## The topic
 
 The topic is the address, and with no signup it is also the password. Anyone
-who knows it can publish to it and can read what this page posts: the prompt,
-a shell command, a question, or an error. A topic is 1 to 64 characters from
-`A-Z`, `a-z`, `0-9`, `_`, and `-`. Anything else is refused on save.
+who knows it can publish to it and can read what the page or the console
+program posts: the prompt, a shell command, a question, or an error. A topic
+is 1 to 64 characters from `A-Z`, `a-z`, `0-9`, `_`, and `-`. Anything else is
+refused on save.
 
 There is no shared default, because a default every install knows is not a
 password. When no topic is stored, an enabled save makes one: `foo-ai-` and
-three words from the 1296-word list in `foo_ai/gui/words.py`, drawn without
+three words from the 1296-word list in `foo_ai/words.py`, drawn without
 repeats, as in `foo-ai-quiet-otter-lantern`. Three words are about 31 bits,
 which is enough that the topic is not found by trying the words, and short
 enough to type into the phone by hand.
@@ -43,6 +46,9 @@ enabled = true
 topic = "foo-ai-quiet-otter-lantern"
 ```
 
+The console program reads `topic` from this table. `enabled` is the page's
+switch, and `--notify` is the console program's.
+
 A missing file, a missing table, or a value of the wrong shape leaves the
 setting off and the topic empty, and a launch still succeeds. Only the TOML
 boolean `true` turns it on. A topic that does not match the pattern counts as
@@ -56,9 +62,12 @@ another host.
 
 ## When a message is sent
 
-One message per moment, and only while `enabled` is true and the stored topic
-is valid. The worker does not wait for ntfy.sh. The POST runs on its own
-thread, with a 10 second timeout, and it is not retried.
+One message per moment. The page sends while `enabled` is true and the stored
+topic is valid. The console program sends while `--notify` is passed and the
+topic is valid. Neither waits for ntfy.sh: the POST runs on its own thread,
+with a 10 second timeout, and it is not retried. A one-shot run ends as soon
+as the answer prints, so it gives the last message up to 3 seconds to land
+before the process exits.
 
 | Moment | Title | Body | Tag |
 | --- | --- | --- | --- |
@@ -86,6 +95,27 @@ the topic just written. While the setting is off the test is refused with
 `notification is off`. A stored setting that is on with an empty topic is
 refused with `notification has no topic`.
 
+## The console program
+
+`--notify` turns the messages on for that run and `--no-notify` turns them
+off. The default is off: a stored `enabled = true` does not turn the console
+program on. The topic is the stored one, and `--config PATH` names the
+settings file it is read from, as the page's flag does; without it the user's
+configuration directory is read. The four moments are the ones in the table
+above, with the prompt or the slash command as the `ready` body.
+
+`--notify` with no valid stored topic sends nothing and prints
+`notification has no topic` on standard error, once, before the banner. A
+settings file that cannot be read prints its message instead. Neither fails
+the run.
+
+A send that fails prints one line on standard error in the page's words,
+`notification failed: ...`. `/exit`, `/quit`, `/reset`, `/jobs`, and `/stop`
+send nothing. Ctrl-C during a request sends nothing for that ending. `--yes`
+and an `a`/`all` answer run a shell command without waiting, so they send no
+approval message, and a pipe instead of a terminal skips the approval and the
+question without sending either.
+
 ## The POST
 
 ```text
@@ -110,6 +140,9 @@ A failure does not fail the request. The activity pane gets one `notice`:
 | The certificate could not be verified | `notification failed: the notification server's certificate could not be verified` |
 | The connection, the timeout, or any other socket error | `notification failed: the notification server did not answer` |
 | Any other error from the send | `notification failed` |
+
+On the console, the same line goes to standard error, and the exit code does
+not change.
 
 The POST verifies the server with Python's certificate store. An interpreter
 that ships no store of its own, which the python.org framework build on macOS

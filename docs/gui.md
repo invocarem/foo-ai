@@ -155,8 +155,10 @@ left pane.
 The same sheet has a **Notification** block under the provider. It turns on a
 phone message through ntfy.sh and holds the topic the phone subscribes to. A
 blank topic makes a new three-word one that the field then shows, so the phone
-can be subscribed to it. When a message is sent, and the POST itself, are
-specified in [Notification](notification.md).
+can be subscribed to it. The topic is shared: `foo-ai --notify` reads it from
+the same settings file, and `--config` names that file for either program.
+When a message is sent, and the POST itself, are specified in
+[Notification](notification.md).
 
 A table that already has `extra_body` keeps it, apart from the block the sheet
 edited: a reasoning save writes the whole body the request sends, so a body the

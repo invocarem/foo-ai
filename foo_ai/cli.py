@@ -9,9 +9,16 @@ from pathlib import Path
 
 from foo_ai.agent import Agent
 from foo_ai.client import ChatError, Client
-from foo_ai.config import ConfigError, load_config
+from foo_ai.config import (
+    ConfigError,
+    load_config,
+    load_notify_settings,
+    user_config_path,
+    valid_topic,
+)
 from foo_ai.lock import FileLock
 from foo_ai.mcp import McpPool
+from foo_ai.notify import Notifier
 from foo_ai.session import Session
 from foo_ai.skill import load_skills, match_slash, skills_banner, system_prompt
 from foo_ai.tools import Toolbox, format_jobs, is_background_shell_result
@@ -69,6 +76,26 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--show-thinking", action="store_true")
     parser.add_argument("--verbose", action="store_true")
     parser.add_argument("--yes", action="store_true")
+    notify = parser.add_mutually_exclusive_group()
+    notify.add_argument(
+        "--notify",
+        dest="notify",
+        action="store_true",
+        help="post to ntfy.sh when a request finishes, fails, or waits for you",
+    )
+    notify.add_argument(
+        "--no-notify",
+        dest="notify",
+        action="store_false",
+        help="post nothing (the default)",
+    )
+    parser.set_defaults(notify=False)
+    parser.add_argument(
+        "--config",
+        default=None,
+        metavar="PATH",
+        help="settings file --notify reads the topic from (default: the user's config directory)",
+    )
     parser.add_argument("--provider", default=None)
     parser.add_argument("--version", action="store_true")
     return parser
@@ -118,6 +145,7 @@ def _run(args, workspace: Path) -> int:
     except ConfigError as exc:
         sys.stderr.write(f"{exc}\n")
         return 1
+    notifier = make_notifier(args.notify, args.config)
     pool = McpPool(config.mcp_servers)
     agent = None
     try:
@@ -137,7 +165,7 @@ def _run(args, workspace: Path) -> int:
         print(f"Foo AI · {config.provider.name} · {config.provider.model}", flush=True)
         for line in mcp_lines:
             print(line, flush=True)
-        confirmer = Confirmer(args.yes)
+        confirmer = Confirmer(args.yes, notifier=notifier)
         agent = Agent(
             provider=config.provider,
             session=session,
@@ -146,7 +174,7 @@ def _run(args, workspace: Path) -> int:
                 confirmer,
                 pool,
                 skills,
-                asker=make_asker(),
+                asker=make_asker(notifier),
                 decisions=session.decisions,
                 shell_dots=_write_shell_dots,
             ),
@@ -155,25 +183,54 @@ def _run(args, workspace: Path) -> int:
             max_steps=args.max_steps if args.max_steps is not None else config.max_steps,
         )
         if args.prompt:
-            return _one_shot(agent, " ".join(args.prompt))
+            return _one_shot(agent, " ".join(args.prompt), notifier)
         print(f"Workspace {workspace}", flush=True)
         print("/exit to quit, /reset to clear the conversation, /jobs to list background commands, /stop to stop one.", flush=True)
         banner = skills_banner(skills)
         if banner:
             print(banner, flush=True)
-        return _interactive(agent, confirmer)
+        return _interactive(agent, confirmer, notifier)
     finally:
         if agent is not None:
             agent.toolbox.close_jobs()
         pool.close()
+        if notifier is not None:
+            notifier.close()
 
 
-def make_asker():
+def make_notifier(enabled: bool, config: str | None = None) -> Notifier | None:
+    """The phone sender for this run, or ``None`` when it stays quiet.
+
+    ``--notify`` is the switch, and the topic is the one the page stores, so a
+    phone is subscribed once for both programs. ``--config`` names that settings
+    file, the same way the page's flag does; without it the user's configuration
+    directory is read. A file that cannot be read, or one with no valid topic,
+    leaves the run without notifications and prints one line: a notification
+    problem never fails the request.
+    """
+    if not enabled:
+        return None
+    path = user_config_path() if config is None else Path(config).expanduser()
+    try:
+        settings = load_notify_settings(path)
+    except ConfigError as exc:
+        sys.stderr.write(f"{exc}\n")
+        return None
+    topic = settings["topic"]
+    if not isinstance(topic, str) or not valid_topic(topic):
+        sys.stderr.write("notification has no topic\n")
+        return None
+    return Notifier(topic)
+
+
+def make_asker(notifier: Notifier | None = None):
     """The ask tool's reader. A pipe returns None so the model states an assumption."""
 
     def ask(questions: list[dict]) -> list[dict] | None:
         if not sys.stdin.isatty():
             return None
+        if notifier is not None:
+            notifier.question(questions)
         return prompt_questions(questions, sys.stdin, sys.stdout)
 
     return ask
@@ -257,11 +314,12 @@ def _parse_choice(line: str, count: int, multi: bool) -> tuple[list[int], str | 
 class Confirmer:
     """Ask before a shell command; ``a`` approves the rest of the request."""
 
-    def __init__(self, yes: bool, stdin=None, stdout=None):
+    def __init__(self, yes: bool, stdin=None, stdout=None, notifier: Notifier | None = None):
         self.yes = yes
         self.auto = False
         self.stdin = sys.stdin if stdin is None else stdin
         self.stdout = sys.stdout if stdout is None else stdout
+        self.notifier = notifier
 
     def reset(self) -> None:
         """Forget an ``a`` answer at the start of a new request."""
@@ -277,6 +335,8 @@ class Confirmer:
             out.write("\nSkipped: pass --yes to run shell commands.\n")
             out.flush()
             return False
+        if self.notifier is not None:
+            self.notifier.approval(command)
         out.write("\n[y/N/a] ")
         out.flush()
         answer = self.stdin.readline()
@@ -299,11 +359,13 @@ def _write_shell_dots(text: str) -> None:
     sys.stdout.flush()
 
 
-def _one_shot(agent: Agent, text: str) -> int:
+def _one_shot(agent: Agent, text: str, notifier: Notifier | None = None) -> int:
     try:
         agent.ask(text)
     except ChatError as exc:
         sys.stderr.write(f"{exc}\n")
+        if notifier is not None:
+            notifier.error(str(exc))
         return 1
     except KeyboardInterrupt as exc:
         sys.stderr.write("\n")
@@ -311,13 +373,15 @@ def _one_shot(agent: Agent, text: str) -> int:
         if message:
             sys.stderr.write(message + "\n")
         return 1
+    if notifier is not None:
+        notifier.ready(text)
     if text.strip():
         sys.stdout.write("\n")
         sys.stdout.flush()
     return 0
 
 
-def _interactive(agent: Agent, confirmer: Confirmer) -> int:
+def _interactive(agent: Agent, confirmer: Confirmer, notifier: Notifier | None = None) -> int:
     while True:
         try:
             line = input("\n> ")
@@ -362,6 +426,8 @@ def _interactive(agent: Agent, confirmer: Confirmer) -> int:
                 outcome = agent.run_slash(command, name, arguments)
             except ChatError as exc:
                 sys.stderr.write(f"\n{exc}\n")
+                if notifier is not None:
+                    notifier.error(str(exc))
                 continue
             except KeyboardInterrupt:
                 sys.stdout.write("\nInterrupted.\n")
@@ -369,6 +435,8 @@ def _interactive(agent: Agent, confirmer: Confirmer) -> int:
                 continue
             if outcome is None:
                 continue
+            if notifier is not None:
+                notifier.ready(command)
             sys.stdout.write("\n")
             sys.stdout.flush()
             continue
@@ -376,10 +444,14 @@ def _interactive(agent: Agent, confirmer: Confirmer) -> int:
             agent.ask(line)
         except ChatError as exc:
             sys.stderr.write(f"\n{exc}\n")
+            if notifier is not None:
+                notifier.error(str(exc))
             continue
         except KeyboardInterrupt:
             sys.stdout.write("\nInterrupted.\n")
             sys.stdout.flush()
             continue
+        if notifier is not None:
+            notifier.ready(line)
         sys.stdout.write("\n")
         sys.stdout.flush()

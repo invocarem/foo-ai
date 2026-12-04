@@ -1,6 +1,9 @@
 # Local provider settings, including the API key.
 foo-ai.toml
 
+# Local notification settings, including the topic, which is a password.
+notify.toml
+
 # Resumed conversations.
 .foo-ai/
 

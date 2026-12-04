@@ -1,26 +1,32 @@
 """Phone notification through ntfy.sh.
 
-The page posts one message when a request finishes, fails, or starts waiting
-on the user. The topic is the address, and with no signup it is also the
+Both programs post one message when a request finishes, fails, or starts
+waiting on the user: the page through ``Hub``, the console program through
+``Notifier``. The topic is the address, and with no signup it is also the
 password, so a new one is three words from ``words.py`` rather than a fixed
 default. This module builds that message and sends it. The settings file and
-the decision to send live in the hub.
+the decision to send live in the hub and in the CLI.
 """
 
 from __future__ import annotations
 
 import secrets
 import ssl
+import sys
+import threading
+import time
 import urllib.error
 import urllib.request
 
 from foo_ai.config import valid_topic
-from foo_ai.gui.words import WORDS
+from foo_ai.words import WORDS
 
 SERVER = "https://ntfy.sh"
 _PREFIX = "foo-ai"
 _WORDS = 3
 _LIMIT = 160
+# The console program gives the last message this long to land before it exits.
+_WAIT = 3.0
 
 # The platform's certificate bundle, in the order a distribution keeps it.
 # Python's own store is tried first; this is the fallback for a build that
@@ -155,3 +161,74 @@ def post_ntfy(topic: str, title: str, message: str, tag: str, *, timeout: float 
         response.read()
     finally:
         response.close()
+
+
+class Notifier:
+    """The console program's messages: one per moment, posted in the background.
+
+    The run never waits for ntfy.sh, and a failure writes one line on standard
+    error instead of failing the request. ``close`` gives the messages still in
+    flight a moment to land, which a one-shot run needs: it reaches the end of
+    the program as soon as the answer is printed.
+    """
+
+    def __init__(self, topic: str, send=None, *, wait: float = _WAIT):
+        self.topic = topic
+        # ``send`` is looked up at construction, so a test can patch the module.
+        self.send = post_ntfy if send is None else send
+        self.wait = wait
+        self._lock = threading.Lock()
+        self._threads: list[threading.Thread] = []
+
+    def ready(self, prompt: str) -> None:
+        self._post("ready", prompt)
+
+    def error(self, text: str) -> None:
+        self._post("error", text)
+
+    def approval(self, command: str) -> None:
+        self._post("approval", command)
+
+    def question(self, questions: list[dict]) -> None:
+        self._post("question", question_text(questions))
+
+    def _post(self, kind: str, text: str) -> None:
+        title, message, tag = compose(kind, text)
+        thread = threading.Thread(
+            target=self._send,
+            args=(title, message, tag),
+            name="foo-ai-notify",
+            daemon=True,
+        )
+        with self._lock:
+            # A finished message needs no wait at close, so the list only keeps
+            # the ones still in flight.
+            self._threads = [thread for thread in self._threads if thread.is_alive()]
+            self._threads.append(thread)
+        thread.start()
+
+    def _send(self, title: str, message: str, tag: str) -> None:
+        try:
+            self.send(self.topic, title, message, tag)
+        except NotifyError as exc:
+            _notice(f"notification failed: {exc}")
+        except Exception:
+            _notice("notification failed")
+
+    def close(self) -> None:
+        """Wait up to ``wait`` seconds in all for the messages still in flight."""
+        with self._lock:
+            pending = list(self._threads)
+            self._threads.clear()
+        deadline = time.monotonic() + self.wait
+        for thread in pending:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            thread.join(remaining)
+
+
+def _notice(line: str) -> None:
+    """One failure line on standard error, written from the sender thread too."""
+    sys.stderr.write(line + "\n")
+    sys.stderr.flush()

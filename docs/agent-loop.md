@@ -61,6 +61,9 @@ The words of a one-shot prompt are joined with single spaces, then stripped by `
 | `--show-thinking` | Print `reasoning_content` as it streams, on standard error. |
 | `--verbose` | Print every tool result. Edits and new files print their result either way. |
 | `--yes` | Run shell commands without waiting for confirmation, including a background start. It does not answer `ask`, and a stop does not ask. |
+| `--notify` | Post to ntfy.sh when a request finishes, fails, or waits for you. Off unless this flag is passed. See [Notification](notification.md). |
+| `--no-notify` | Send nothing, which is the default. Passing both flags is an argparse error. |
+| `--config PATH` | The settings file `--notify` reads the topic from. Defaults to the user's configuration directory. It does not change where providers come from. |
 | `--provider` | Named provider to use. See [Provider](provider.md). |
 | `--version` | Print `Foo AI 0.1.0` and exit 0. |
 
@@ -113,6 +116,8 @@ Startup order, after MCP connect:
 5. Interactive only: `Workspace {resolved path}` and then `/exit to quit, /reset to clear the conversation, /jobs to list background commands, /stop to stop one.` The path uses the platform's usual string form. When at least one skill is loaded, print `Skills: /explore, /review.` on the next line, with every loaded slash name in catalog order. A one-shot run does not print these lines.
 
 The interactive prompt is a newline, then `> `.
+
+A notification notice prints on standard error before the MCP servers start: `notification has no topic` when `--notify` is passed and no valid topic is stored, or the message for a settings file that cannot be read. See [Notification](notification.md).
 
 The CLI prints stream events. It does not print `ask`'s return value a second time. The stop notice is delivered as one content event so it still appears.
 

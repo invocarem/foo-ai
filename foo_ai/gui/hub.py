@@ -43,8 +43,8 @@ from foo_ai.config import (
     valid_topic,
     write_provider_settings,
 )
-from foo_ai.gui.notify import NotifyError, compose, post_ntfy, question_text, random_topic
 from foo_ai.mcp import McpPool
+from foo_ai.notify import NotifyError, compose, post_ntfy, question_text, random_topic
 from foo_ai.session import Session
 from foo_ai.skill import load_skills, match_slash, system_prompt
 from foo_ai.tools import Toolbox, is_background_shell_result, latest_todos
