@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import sys
 from pathlib import Path
 
 from foo_ai.agent import Agent
 from foo_ai.client import ChatError, Client
+from foo_ai.channel import ChannelClient, TranscriptSink, make_channel
 from foo_ai.config import (
     ConfigError,
+    load_channel_settings,
     load_cli_settings,
     load_config,
     load_notify_settings,
@@ -131,11 +134,23 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.set_defaults(notify=False)
     parser.add_argument(
+        "--channel",
+        default=None,
+        metavar="URL",
+        help="take the next interactive command from this service",
+    )
+    parser.add_argument(
+        "--channel-token",
+        default=None,
+        metavar="TOKEN",
+        help="bearer token for --channel (else FOO_AI_CHANNEL_TOKEN, else [channel] token)",
+    )
+    parser.add_argument(
         "--config",
         default=None,
         metavar="PATH",
-        help="settings file the [cli] options and the --notify topic are read from "
-        "(default: the user's config directory)",
+        help="settings file the [cli] options, the --notify topic, and the "
+        "--channel token are read from (default: the user's config directory)",
     )
     parser.add_argument("--provider", default=None)
     parser.add_argument("--version", action="store_true")
@@ -186,16 +201,18 @@ def _run(args, workspace: Path) -> int:
     except ConfigError as exc:
         sys.stderr.write(f"{exc}\n")
         return 1
-    # One read of the settings file covers both tables, so a file that cannot
+    # One read of the settings file covers the tables, so a file that cannot
     # be parsed is reported once and the launch still runs on its flags. A flag
     # named on the command line wins over the stored value either way.
     settings_path = Path(args.config).expanduser() if args.config else user_config_path()
     try:
         notify_settings = load_notify_settings(settings_path)
         stored = load_cli_settings(settings_path)
+        channel_settings = load_channel_settings(settings_path)
     except ConfigError as exc:
         sys.stderr.write(f"{exc}\n")
         notify_settings = None
+        channel_settings = None
         stored = {"thinking": False, "verbose": False, "yes": False}
     thinking = stored["thinking"] if args.show_thinking is None else args.show_thinking
     verbose = stored["verbose"] if args.verbose is None else args.verbose
@@ -203,6 +220,12 @@ def _run(args, workspace: Path) -> int:
     notifier = None
     if notify_settings is not None:
         notifier = make_notifier(args.notify, args.config, notify_settings)
+    # A one-shot run does not read the channel, so it neither checks the URL
+    # nor prints a channel line. An interactive run reports a bad URL or a
+    # missing token before any MCP server starts.
+    channel = None
+    if not args.prompt:
+        channel = make_channel(args.channel, _channel_token(args, channel_settings))
     pool = McpPool(config.mcp_servers)
     agent = None
     try:
@@ -223,6 +246,9 @@ def _run(args, workspace: Path) -> int:
         for line in mcp_lines:
             print(line, flush=True)
         confirmer = Confirmer(yes, notifier=notifier)
+        sink = CliSink(thinking, verbose)
+        if channel is not None:
+            sink = TranscriptSink(sink)
         agent = Agent(
             provider=config.provider,
             session=session,
@@ -236,7 +262,7 @@ def _run(args, workspace: Path) -> int:
                 shell_dots=_write_shell_dots,
             ),
             client=Client(config.provider),
-            sink=CliSink(thinking, verbose),
+            sink=sink,
             max_steps=args.max_steps if args.max_steps is not None else config.max_steps,
         )
         if args.prompt:
@@ -246,7 +272,7 @@ def _run(args, workspace: Path) -> int:
         banner = skills_banner(skills)
         if banner:
             print(banner, flush=True)
-        return _interactive(agent, confirmer, notifier)
+        return _interactive(agent, confirmer, notifier, channel)
     finally:
         if agent is not None:
             agent.toolbox.close_jobs()
@@ -444,10 +470,56 @@ def _one_shot(agent: Agent, text: str, notifier: Notifier | None = None) -> int:
     return 0
 
 
-def _interactive(agent: Agent, confirmer: Confirmer, notifier: Notifier | None = None) -> int:
+def _mark_busy(channel: ChannelClient | None, busy: bool) -> None:
+    """The page shows Foo working while a turn holds the prompt."""
+    mark = None if channel is None else getattr(channel, "mark_busy", None)
+    if mark is not None:
+        mark(busy)
+
+
+def _publish(channel: ChannelClient | None, role: str, text: str) -> None:
+    """Post one transcript line. A missing channel posts nothing."""
+    publish = None if channel is None else getattr(channel, "publish", None)
+    if publish is None:
+        return
+    publish(role, text)
+
+
+def _flush_output(agent: Agent, channel: ChannelClient | None) -> None:
+    """Post the answer text collected during the turn."""
+    take = getattr(getattr(agent, "sink", None), "take_output", None)
+    if channel is None or take is None:
+        return
+    text = take()
+    if text:
+        channel.publish("assistant", text)
+
+
+def _channel_token(args, settings: dict | None) -> str:
+    """The bearer token: the flag, then the environment, then the settings file."""
+    if args.channel_token is not None:
+        return args.channel_token
+    env = os.environ.get("FOO_AI_CHANNEL_TOKEN", "")
+    if isinstance(env, str) and env.strip():
+        return env.strip()
+    if settings is None:
+        return ""
+    token = settings.get("token", "")
+    return token if isinstance(token, str) else ""
+
+
+def _interactive(
+    agent: Agent,
+    confirmer: Confirmer,
+    notifier: Notifier | None = None,
+    channel: ChannelClient | None = None,
+) -> int:
     while True:
         try:
-            line = input("\n> ")
+            if channel is None:
+                line = input("\n> ")
+            else:
+                line = channel.read("\n> ")
         except EOFError:
             sys.stdout.write("\n")
             sys.stdout.flush()
@@ -485,16 +557,28 @@ def _interactive(agent: Agent, confirmer: Confirmer, notifier: Notifier | None =
         matched = match_slash(command, agent.toolbox.skills)
         if matched is not None:
             name, arguments = matched
+            _mark_busy(channel, True)
+            _publish(channel, "user", command)
+            failed = ""
+            interrupted = False
             try:
                 outcome = agent.run_slash(command, name, arguments)
             except ChatError as exc:
                 sys.stderr.write(f"\n{exc}\n")
                 if notifier is not None:
                     notifier.error(str(exc))
-                continue
+                failed = str(exc)
             except KeyboardInterrupt:
                 sys.stdout.write("\nInterrupted.\n")
                 sys.stdout.flush()
+                interrupted = True
+            finally:
+                _flush_output(agent, channel)
+                _mark_busy(channel, False)
+            if interrupted:
+                continue
+            if failed:
+                _publish(channel, "error", failed)
                 continue
             if outcome is None:
                 continue
@@ -503,16 +587,28 @@ def _interactive(agent: Agent, confirmer: Confirmer, notifier: Notifier | None =
             sys.stdout.write("\n")
             sys.stdout.flush()
             continue
+        _mark_busy(channel, True)
+        _publish(channel, "user", command)
+        failed = ""
+        interrupted = False
         try:
             agent.ask(line)
         except ChatError as exc:
             sys.stderr.write(f"\n{exc}\n")
             if notifier is not None:
                 notifier.error(str(exc))
-            continue
+            failed = str(exc)
         except KeyboardInterrupt:
             sys.stdout.write("\nInterrupted.\n")
             sys.stdout.flush()
+            interrupted = True
+        finally:
+            _flush_output(agent, channel)
+            _mark_busy(channel, False)
+        if interrupted:
+            continue
+        if failed:
+            _publish(channel, "error", failed)
             continue
         if notifier is not None:
             notifier.ready(line)

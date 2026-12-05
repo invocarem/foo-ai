@@ -45,7 +45,7 @@ foo-ai
 
 `requirements.txt` has no third-party packages. It installs this directory with `-e .`, which is the same as `pip install -e .`.
 
-Inside the session, `/reset` archives the conversation and starts a new one. `/exit` quits. `/jobs` lists background commands and `/stop` stops them. `/explore how does config load` runs the built-in explore skill. `/review` runs the built-in review skill, and `/review focus on auth` passes that remainder as its task. The transcript is stored in `.foo-ai/session.jsonl` under the workspace and reloaded on the next launch. `--show-thinking` prints the model's reasoning. `--verbose` prints full tool output. `--yes` runs shell commands without asking, including a background start. Those three are saved defaults too: `[cli] thinking`, `[cli] verbose`, and `[cli] yes` in the settings file `--config` names, and `--no-show-thinking`, `--no-verbose`, and `--no-yes` turn one off for the run that names it. `--notify` posts the desktop page's ntfy.sh messages when a request finishes, fails, or waits for you; it is off by default, and `--no-notify` says so. The topic is the one the page stores, and `--config PATH` names that settings file, as it does for the page.
+Inside the session, `/reset` archives the conversation and starts a new one. `/exit` quits. `/jobs` lists background commands and `/stop` stops them. `/explore how does config load` runs the built-in explore skill. `/review` runs the built-in review skill, and `/review focus on auth` passes that remainder as its task. The transcript is stored in `.foo-ai/session.jsonl` under the workspace and reloaded on the next launch. `--show-thinking` prints the model's reasoning. `--verbose` prints full tool output. `--yes` runs shell commands without asking, including a background start. Those three are saved defaults too: `[cli] thinking`, `[cli] verbose`, and `[cli] yes` in the settings file `--config` names, and `--no-show-thinking`, `--no-verbose`, and `--no-yes` turn one off for the run that names it. `--notify` posts the desktop page's ntfy.sh messages when a request finishes, fails, or waits for you; it is off by default, and `--no-notify` says so. The topic is the one the page stores, and `--config PATH` names that settings file, as it does for the page. `--channel URL` takes the next interactive command from a channel service at that URL, and posts each turn so the page shows it; a one-shot run ignores it. The token is `--channel-token`, or `FOO_AI_CHANNEL_TOKEN`, or `[channel] token` in that settings file. See [docs/channel.md](docs/channel.md).
 
 Copy `foo-ai.example.toml` to `foo-ai.toml` in the launch directory to change providers. `foo-ai.toml` is local and holds API keys; do not commit it. `--provider` or `FOO_AI_PROVIDER` chooses a name. `FOO_AI_BASE_URL`, `FOO_AI_MODEL`, and `FOO_AI_API_KEY` override the selected provider.
 
@@ -76,7 +76,7 @@ Node is needed for the window only; `python -m foo_ai.gui` runs without it. On L
 From this directory:
 
 ```sh
-python -m unittest tests.test_foo_ai tests.test_gui
+python -m unittest tests.test_foo_ai tests.test_gui tests.test_channel
 ```
 
 The suite uses only the standard library. It does not call a model server; the desktop tests run the page's server on a free port with a scripted client.

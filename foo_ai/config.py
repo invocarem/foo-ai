@@ -654,6 +654,11 @@ def valid_topic(topic: str) -> bool:
     return _TOPIC.fullmatch(topic) is not None
 
 
+def valid_channel_token(token: str) -> bool:
+    """A channel token: at least 16 characters, and no whitespace."""
+    return len(token) >= 16 and not any(character.isspace() for character in token)
+
+
 def load_notify_settings(path: Path | None) -> dict[str, bool | str]:
     """``enabled`` and ``topic`` from the page's ``[notify]`` table.
 
@@ -682,6 +687,35 @@ def load_notify_settings(path: Path | None) -> dict[str, bool | str]:
     topic = table.get("topic")
     if isinstance(topic, str) and valid_topic(topic):
         settings["topic"] = topic
+    return settings
+
+
+def load_channel_settings(path: Path | None) -> dict[str, str]:
+    """``token`` from the ``[channel]`` table.
+
+    A missing file, or a missing table, leaves the token empty. Only a string
+    of at least 16 characters with no whitespace counts, so a hand-edited file
+    never stops a launch. The program reads the token and does not write the
+    table.
+    """
+    settings = {"token": ""}
+    if path is None:
+        return settings
+    try:
+        present = path.is_file()
+    except OSError as exc:
+        raise ConfigError(f"cannot read {path}: {exc}") from None
+    if not present:
+        return settings
+    data = _read_settings(path)
+    table = data.get("channel")
+    if table is None:
+        return settings
+    if not isinstance(table, dict):
+        raise ConfigError(f"{path}: channel must be a table")
+    token = table.get("token")
+    if isinstance(token, str) and valid_channel_token(token):
+        settings["token"] = token
     return settings
 
 

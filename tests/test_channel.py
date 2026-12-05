@@ -1,0 +1,576 @@
+"""The command channel: the queue, the service, and the console program's reader."""
+
+from __future__ import annotations
+
+import http.client
+import io
+import json
+import os
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+from foo_ai.channel import (
+    MAX_TEXT,
+    ChannelClient,
+    ChannelError,
+    ChannelServer,
+    CommandQueue,
+    Presence,
+    TranscriptSink,
+    main,
+    make_channel,
+    open_server,
+)
+from foo_ai.cli import _interactive, build_parser
+from foo_ai.config import load_channel_settings
+
+TOKEN = "a-token-of-sixteen"
+
+
+def _request(
+    port: int,
+    method: str,
+    path: str,
+    body: bytes | None = None,
+    headers: dict[str, str] | None = None,
+) -> tuple[int, bytes, str | None]:
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    connection.request(method, path, body=body, headers=headers or {})
+    response = connection.getresponse()
+    payload = response.read()
+    status = response.status
+    location = response.getheader("Location")
+    connection.close()
+    return status, payload, location
+
+
+class Running:
+    """One service on a free port, stopped when the test ends."""
+
+    def __init__(self, path: Path, token: str = TOKEN):
+        self.server = ChannelServer(("127.0.0.1", 0), token, CommandQueue(path))
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.port = self.server.server_address[1]
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=2)
+
+    def request(self, method: str, path: str, body: bytes | None = None, headers=None):
+        return _request(self.port, method, path, body, headers)
+
+    def post_json(self, text: str, token: str = TOKEN):
+        body = json.dumps({"text": text}).encode("utf-8")
+        return self.request(
+            "POST",
+            "/",
+            body,
+            {
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json",
+            },
+        )
+
+
+class PresenceTests(unittest.TestCase):
+    def test_a_note_expires_and_a_later_note_replaces_it(self):
+        now = [0.0]
+        presence = Presence(now=lambda: now[0])
+        self.assertEqual(presence.state(), "offline")
+        presence.note("idle", 6)
+        self.assertEqual(presence.state(), "idle")
+        now[0] = 6
+        self.assertEqual(presence.state(), "offline")
+        presence.note("busy", 6)
+        now[0] = 11.9
+        self.assertEqual(presence.state(), "busy")
+        presence.note("idle", 6)
+        self.assertEqual(presence.state(), "idle")
+
+
+class QueueTests(unittest.TestCase):
+    def test_commands_survive_a_new_queue_and_a_bad_line_is_dropped(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "channel.jsonl"
+            queue = CommandQueue(path)
+            queue.append("  first  ")
+            queue.append("second")
+            path.write_text(
+                'not json\n{"text": "first"}\n{"text": "second"}\n',
+                encoding="utf-8",
+            )
+            again = CommandQueue(path)
+            self.assertEqual(again.pop(0), "first")
+            self.assertEqual(again.pop(0), "second")
+            self.assertIsNone(again.pop(0))
+            self.assertNotIn("not json", path.read_text(encoding="utf-8"))
+            if os.name != "nt":
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+
+class ServiceTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self._tmp.name) / "channel.jsonl"
+        self.running = Running(self.path)
+        self.addCleanup(self.running.close)
+        self.addCleanup(self._tmp.cleanup)
+
+    def test_the_page_is_a_form_and_a_sent_query_shows_the_sentence(self):
+        status, body, _location = self.running.request("GET", "/")
+        page = body.decode("utf-8")
+        self.assertEqual(status, 200)
+        self.assertIn('placeholder="the next prompt"', page)
+        self.assertIn('id="log"', page)
+        self.assertIn("/log?since=", page)
+        self.assertIn(">Send<", page)
+        self.assertIn('name="token"', page)
+        self.assertIn('name="text"', page)
+        self.assertIn("foo-ai-channel-token", page)
+        self.assertIn("localStorage", page)
+        self.assertIn("/presence", page)
+        self.assertIn("Foo is waiting.", page)
+        self.assertIn("Foo is working.", page)
+        self.assertIn("Foo is not connected.", page)
+        self.assertNotIn('<p class="notice">Sent.</p>', page)
+        status, body, _location = self.running.request("GET", "/?sent=1")
+        self.assertIn('<p class="notice">Sent.</p>', body.decode("utf-8"))
+        status, body, _location = self.running.request("GET", "/?sent=2")
+        self.assertNotIn('<p class="notice">Sent.</p>', body.decode("utf-8"))
+
+    def test_json_post_is_taken_once_in_order(self):
+        status, body, _location = self.running.post_json("  café  ")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {"ok": True})
+        self.running.post_json("second")
+        client = ChannelClient(f"http://127.0.0.1:{self.running.port}", TOKEN)
+        self.assertEqual(client.take(0), "café")
+        self.assertEqual(client.take(0), "second")
+        self.assertIsNone(client.take(0))
+
+    def test_a_waiting_take_receives_a_later_post(self):
+        client = ChannelClient(f"http://127.0.0.1:{self.running.port}", TOKEN)
+        found: dict[str, str | None] = {}
+
+        def fetch() -> None:
+            found["text"] = client.take(2)
+
+        thread = threading.Thread(target=fetch)
+        thread.start()
+        self.running.post_json("from the phone")
+        thread.join(5)
+        self.assertEqual(found.get("text"), "from the phone")
+
+    def test_a_wrong_token_does_not_store_the_command(self):
+        status, body, _location = self.running.post_json("secret", token="short-token-nope!!")
+        self.assertEqual(status, 401)
+        self.assertEqual(json.loads(body)["error"], "unauthorized")
+        self.assertFalse(self.path.exists())
+        client = ChannelClient(f"http://127.0.0.1:{self.running.port}", "short-token-nope!!")
+        with self.assertRaises(ChannelError) as raised:
+            client.take(0)
+        self.assertEqual(str(raised.exception), "HTTP 401")
+
+    def test_json_errors(self):
+        cases = [
+            ({"text": "  "}, "the prompt is empty"),
+            ({"text": "x" * (MAX_TEXT + 1)}, "the prompt is too long"),
+            ({"text": 1}, "text must be a string"),
+            ([1, 2], "expected a JSON object or a form"),
+        ]
+        for payload, error in cases:
+            with self.subTest(error=error):
+                status, body, _location = self.running.request(
+                    "POST",
+                    "/",
+                    json.dumps(payload).encode("utf-8"),
+                    {
+                        "Authorization": f"Bearer {TOKEN}",
+                        "Content-Type": "application/json",
+                    },
+                )
+                self.assertEqual(status, 400)
+                self.assertEqual(json.loads(body)["error"], error)
+
+    def test_a_body_over_the_limit_is_refused(self):
+        status, body, _location = self.running.request(
+            "POST",
+            "/",
+            b"{" + b"x" * 70000,
+            {
+                "Authorization": f"Bearer {TOKEN}",
+                "Content-Type": "application/json",
+                "Content-Length": "70001",
+            },
+        )
+        self.assertEqual(status, 400)
+        self.assertEqual(json.loads(body)["error"], "the body is too large")
+
+    def test_wait_must_be_in_range(self):
+        status, body, _location = self.running.request(
+            "GET",
+            "/next?wait=26",
+            headers={"Authorization": f"Bearer {TOKEN}"},
+        )
+        self.assertEqual(status, 400)
+        self.assertEqual(json.loads(body)["error"], "wait must be an integer from 0 to 25")
+
+    def test_a_turn_posted_by_the_console_is_readable_by_the_page(self):
+        client = ChannelClient(f"http://127.0.0.1:{self.running.port}", TOKEN)
+        client.publish("user", "hi")
+        client.publish("assistant", "Hello.")
+        status, body, _location = self.running.request(
+            "GET",
+            "/log?since=0",
+            headers={"Authorization": f"Bearer {TOKEN}"},
+        )
+        self.assertEqual(status, 200)
+        entries = json.loads(body)["entries"]
+        self.assertEqual(
+            [(item["role"], item["text"]) for item in entries],
+            [("user", "hi"), ("assistant", "Hello.")],
+        )
+        status, body, _location = self.running.request(
+            "GET",
+            "/log?since=1",
+            headers={"Authorization": f"Bearer {TOKEN}"},
+        )
+        self.assertEqual(json.loads(body)["entries"][0]["text"], "Hello.")
+        log = self.path.with_name(self.path.stem + "-log.jsonl")
+        self.assertTrue(log.is_file())
+
+    def test_a_log_post_rejects_a_bad_role_and_a_bad_since(self):
+        status, body, _location = self.running.request(
+            "POST",
+            "/log",
+            json.dumps({"role": "tool", "text": "hi"}).encode("utf-8"),
+            {
+                "Authorization": f"Bearer {TOKEN}",
+                "Content-Type": "application/json",
+            },
+        )
+        self.assertEqual(status, 400)
+        self.assertEqual(json.loads(body)["error"], "role must be user, assistant, or error")
+        status, body, _location = self.running.request(
+            "GET",
+            "/log?since=-1",
+            headers={"Authorization": f"Bearer {TOKEN}"},
+        )
+        self.assertEqual(status, 400)
+        self.assertEqual(json.loads(body)["error"], "since must be an integer from 0 up")
+
+    def test_presence_stays_offline_until_the_console_checks_in(self):
+        status, body, _location = self._presence()
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {"state": "offline", "queued": 0})
+        self.running.post_json("later")
+        status, body, _location = self._presence()
+        self.assertEqual(json.loads(body), {"state": "offline", "queued": 1})
+        client = ChannelClient(f"http://127.0.0.1:{self.running.port}", TOKEN)
+        self.assertEqual(client.take(0), "later")
+        status, body, _location = self._presence()
+        self.assertEqual(json.loads(body), {"state": "idle", "queued": 0})
+        client.mark_busy(True)
+        status, body, _location = self._presence()
+        self.assertEqual(json.loads(body)["state"], "busy")
+        client.mark_busy(False)
+        self.assertIsNone(client.take(0))
+        status, body, _location = self._presence()
+        self.assertEqual(json.loads(body)["state"], "idle")
+
+    def test_presence_rejects_a_bad_state_and_a_bad_token(self):
+        status, body, _location = self.running.request(
+            "POST",
+            "/presence",
+            json.dumps({"state": "gone"}).encode("utf-8"),
+            {
+                "Authorization": f"Bearer {TOKEN}",
+                "Content-Type": "application/json",
+            },
+        )
+        self.assertEqual(status, 400)
+        self.assertEqual(json.loads(body)["error"], "state must be idle or busy")
+        status, body, _location = self.running.request("GET", "/presence")
+        self.assertEqual(status, 401)
+        self.assertEqual(json.loads(body)["error"], "unauthorized")
+        status, body, _location = self._presence()
+        self.assertEqual(json.loads(body)["state"], "offline")
+
+    def _presence(self):
+        return self.running.request(
+            "GET",
+            "/presence",
+            headers={"Authorization": f"Bearer {TOKEN}"},
+        )
+
+    def test_an_unknown_path_is_not_found(self):
+        status, body, _location = self.running.request("GET", "/queue")
+        self.assertEqual(status, 404)
+        self.assertEqual(json.loads(body)["error"], "not found")
+
+    def test_the_form_redirects_and_a_bad_token_keeps_the_command_off_the_page(self):
+        body = urllib.parse.urlencode({"token": TOKEN, "text": "from safari"}).encode("utf-8")
+        status, _payload, location = self.running.request(
+            "POST",
+            "/",
+            body,
+            {"Content-Type": "application/x-www-form-urlencoded"},
+        )
+        self.assertEqual(status, 303)
+        self.assertEqual(location, "/?sent=1")
+        client = ChannelClient(f"http://127.0.0.1:{self.running.port}", TOKEN)
+        self.assertEqual(client.take(0), "from safari")
+        refused = urllib.parse.urlencode(
+            {"token": "not-the-token!!!!", "text": "keep me"}
+        ).encode("utf-8")
+        status, page, _location = self.running.request(
+            "POST",
+            "/",
+            refused,
+            {"Content-Type": "application/x-www-form-urlencoded"},
+        )
+        text = page.decode("utf-8")
+        self.assertEqual(status, 401)
+        self.assertIn("unauthorized", text)
+        self.assertIn("keep me", text)
+        self.assertNotIn("not-the-token!!!!", text)
+        self.assertIsNone(client.take(0))
+
+
+class ClientTests(unittest.TestCase):
+    def test_a_redirect_is_a_failure_and_the_token_stays_here(self):
+        seen: dict[str, str] = {}
+
+        class Redirect(BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen["authorization"] = self.headers.get("Authorization", "")
+                self.send_response(302)
+                self.send_header("Location", "http://127.0.0.1/stolen")
+                self.end_headers()
+
+            def log_message(self, format, *args):
+                return
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Redirect)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.shutdown)
+        self.addCleanup(server.server_close)
+        client = ChannelClient(f"http://127.0.0.1:{server.server_address[1]}", TOKEN)
+        with self.assertRaises(ChannelError) as raised:
+            client.take(0)
+        self.assertEqual(str(raised.exception), "HTTP 302")
+        self.assertEqual(seen["authorization"], f"Bearer {TOKEN}")
+
+    def test_a_closed_port_is_one_sentence(self):
+        client = ChannelClient("http://127.0.0.1:9", TOKEN)
+        with self.assertRaises(ChannelError) as raised:
+            client.take(0)
+        self.assertEqual(str(raised.exception), "the channel server did not answer")
+
+    def test_read_prints_a_service_line_and_reports_a_failure_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            running = Running(Path(directory) / "channel.jsonl")
+            self.addCleanup(running.close)
+            running.post_json("hello from the phone")
+            client = ChannelClient(f"http://127.0.0.1:{running.port}", TOKEN)
+            stdout = io.StringIO()
+            with mock.patch("sys.stdin.isatty", return_value=False), mock.patch("sys.stdout", stdout):
+                self.assertEqual(client.read("\n> "), "hello from the phone")
+            self.assertIn("\n> hello from the phone\n", stdout.getvalue())
+
+        client = ChannelClient("http://127.0.0.1:9", TOKEN)
+        client.retry_wait = 0
+        calls = {"n": 0}
+        real = client.take
+
+        def flaky(wait: int = 1):
+            calls["n"] += 1
+            if calls["n"] < 3:
+                raise ChannelError("the channel server did not answer")
+            return "go"
+
+        client.take = flaky
+        stderr = io.StringIO()
+        stdout = io.StringIO()
+        with mock.patch("sys.stdin.isatty", return_value=False), mock.patch("sys.stdout", stdout), mock.patch(
+            "sys.stderr", stderr
+        ):
+            self.assertEqual(client.read("> "), "go")
+        self.assertEqual(stderr.getvalue(), "channel failed: the channel server did not answer\n")
+        self.assertEqual(calls["n"], 3)
+
+    def test_a_typed_line_wins_and_the_service_line_runs_next(self):
+        read_fd, write_fd = os.pipe()
+        stdin = os.fdopen(read_fd, "r", encoding="utf-8")
+        stdin.isatty = lambda: True
+        self.addCleanup(stdin.close)
+        self.addCleanup(lambda: os.close(write_fd))
+
+        class Scripted(ChannelClient):
+            def __init__(self):
+                super().__init__("http://127.0.0.1:9", TOKEN)
+                self.started = threading.Event()
+                self.release = threading.Event()
+
+            def take(self, wait: int = 1):
+                self.started.set()
+                self.release.wait(2)
+                return "from the phone"
+
+        client = Scripted()
+        stdout = io.StringIO()
+        found: dict[str, str] = {}
+
+        def fetch() -> None:
+            with mock.patch("sys.stdin", stdin), mock.patch("sys.stdout", stdout):
+                found["first"] = client.read("\n> ")
+                found["second"] = client.read("\n> ")
+
+        thread = threading.Thread(target=fetch)
+        thread.start()
+        self.assertTrue(client.started.wait(2))
+        os.write(write_fd, b"typed\n")
+        time.sleep(0.1)
+        client.release.set()
+        thread.join(3)
+        self.assertEqual(found.get("first"), "typed")
+        self.assertEqual(found.get("second"), "from the phone")
+        self.assertIn("from the phone\n", stdout.getvalue())
+
+
+class CliTests(unittest.TestCase):
+    def test_flags_and_a_refused_channel_leave_the_run_without_one(self):
+        parser = build_parser()
+        args = parser.parse_args(
+            ["--channel", "https://name.trycloudflare.com", "--channel-token", TOKEN]
+        )
+        self.assertEqual(args.channel, "https://name.trycloudflare.com")
+        self.assertEqual(args.channel_token, TOKEN)
+        stderr = io.StringIO()
+        with mock.patch("sys.stderr", stderr):
+            self.assertIsNone(make_channel(None, ""))
+            self.assertIsNone(make_channel("ftp://example", TOKEN))
+            self.assertIsNone(make_channel("http://user:secret@example", TOKEN))
+            self.assertIsNone(make_channel("http://127.0.0.1:8765", "too short"))
+            client = make_channel("http://127.0.0.1:8765/", TOKEN)
+        self.assertIsNotNone(client)
+        self.assertEqual(client.url, "http://127.0.0.1:8765")
+        self.assertEqual(
+            stderr.getvalue(),
+            "channel url must start with http:// or https://\n"
+            "channel url must start with http:// or https://\n"
+            "channel has no token\n",
+        )
+
+    def test_the_settings_file_stores_a_long_token_and_ignores_a_short_one(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "foo-ai.toml"
+            path.write_text('[channel]\ntoken = "short"\n', encoding="utf-8")
+            self.assertEqual(load_channel_settings(path), {"token": ""})
+            path.write_text(f'[channel]\ntoken = "{TOKEN}"\nkeep = true\n', encoding="utf-8")
+            self.assertEqual(load_channel_settings(path), {"token": TOKEN})
+            self.assertIn("keep = true", path.read_text(encoding="utf-8"))
+
+    def test_interactive_runs_a_channel_line_and_exit(self):
+        class FakeAgent:
+            def __init__(self):
+                self.asked: list[str] = []
+                self.toolbox = SimpleNamespace(close_jobs=lambda: None, skills={})
+
+            def ask(self, text: str) -> None:
+                self.asked.append(text)
+
+        lines = iter(["  ", "summarize the parser", "/exit"])
+
+        class FakeChannel:
+            def read(self, prompt: str) -> str:
+                sys.stdout.write(prompt)
+                sys.stdout.flush()
+                return next(lines)
+
+        agent = FakeAgent()
+        stdout = io.StringIO()
+        with mock.patch("sys.stdout", stdout):
+            code = _interactive(
+                agent,
+                SimpleNamespace(reset=lambda: None),
+                None,
+                FakeChannel(),
+            )
+        self.assertEqual(code, 0)
+        self.assertEqual(agent.asked, ["summarize the parser"])
+
+    def test_interactive_posts_the_prompt_and_the_answer(self):
+        class FakeAgent:
+            def __init__(self):
+                self.sink = TranscriptSink(
+                    SimpleNamespace(
+                        content=lambda text: None,
+                        reasoning=lambda text: None,
+                        tool_name=lambda name: None,
+                        tool_result=lambda name, result: None,
+                        status=lambda text: None,
+                        todos=lambda items: None,
+                    )
+                )
+                self.toolbox = SimpleNamespace(close_jobs=lambda: None, skills={})
+
+            def ask(self, text: str) -> None:
+                self.sink.content("Hello.")
+
+        lines = iter(["hi", "/exit"])
+        published: list[tuple[str, str]] = []
+
+        class FakeChannel:
+            def read(self, prompt: str) -> str:
+                return next(lines)
+
+            def publish(self, role: str, text: str) -> None:
+                published.append((role, text))
+
+        with mock.patch("sys.stdout", io.StringIO()):
+            code = _interactive(
+                FakeAgent(),
+                SimpleNamespace(reset=lambda: None),
+                None,
+                FakeChannel(),
+            )
+        self.assertEqual(code, 0)
+        self.assertEqual(published, [("user", "hi"), ("assistant", "Hello.")])
+
+    def test_the_service_refuses_a_bad_token_and_announces_the_port(self):
+        stderr = io.StringIO()
+        with mock.patch("sys.stderr", stderr), mock.patch.dict(os.environ, {"FOO_AI_CHANNEL_TOKEN": ""}):
+            self.assertEqual(main(["--token", "short"]), 1)
+            self.assertEqual(main(["--port", "70000", "--token", TOKEN]), 1)
+        self.assertIn("channel token must be at least 16 characters with no spaces\n", stderr.getvalue())
+        self.assertIn("port 70000 is outside 0..65535\n", stderr.getvalue())
+
+        with tempfile.TemporaryDirectory() as directory:
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            with mock.patch("sys.stdout", stdout), mock.patch("sys.stderr", stderr):
+                server = open_server("127.0.0.1", 0, TOKEN, Path(directory) / "channel.jsonl")
+            self.addCleanup(server.server_close)
+            self.assertTrue(
+                stdout.getvalue().startswith("foo-ai-channel: http://127.0.0.1:"),
+                stdout.getvalue(),
+            )
+            self.assertEqual(stderr.getvalue(), "")
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            with mock.patch("sys.stdout", stdout), mock.patch("sys.stderr", stderr):
+                wide = open_server("0.0.0.0", 0, TOKEN, Path(directory) / "wide.jsonl")
+            self.addCleanup(wide.server_close)
+            self.assertIn("the token is the only gate", stderr.getvalue())

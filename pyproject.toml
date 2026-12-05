@@ -12,6 +12,7 @@ dependencies = []
 [project.scripts]
 foo-ai = "foo_ai.cli:main"
 foo-ai-desktop = "foo_ai.gui:main"
+foo-ai-channel = "foo_ai.channel:main"
 
 [tool.setuptools.packages.find]
 include = ["foo_ai*"]
