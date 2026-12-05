@@ -72,6 +72,85 @@ warning: {host} serves the channel off the loopback interface, and the token is 
 The service does not log requests. The token is the gate. The `Host` header is
 not checked, so a tunnel can present its own name.
 
+## Running the service
+
+The service runs in a container, the way `lectio-sync` does on this computer, so
+Docker's `--restart unless-stopped` starts it again after a reboot and it needs
+no unit of its own. `services/channel/Dockerfile` copies the package into a
+`python:3.12-alpine` image, which listens on `0.0.0.0` inside the container:
+Docker forwards a published port to the container's other interface, so a
+process bound to container loopback never accepts the connection.
+`scripts/channel-token.sh` prints the token from `[channel] token` in
+`cli.local.toml`, so that file stays the one place the token is written.
+
+```sh
+docker build -t foo-ai-channel -f services/channel/Dockerfile .
+docker rm -f foo-ai-channel
+docker run -d --restart unless-stopped \
+  --name foo-ai-channel \
+  -p 0.0.0.0:8832:8832 \
+  -v "$HOME/.config/foo-ai:/data" \
+  -e FOO_AI_CONFIG_DIR=/data \
+  -e FOO_AI_CHANNEL_TOKEN="$(scripts/channel-token.sh)" \
+  --user "$(id -u):$(id -g)" \
+  foo-ai-channel
+docker logs foo-ai-channel
+```
+
+`0.0.0.0:8832` publishes the port on every interface, so another machine on the
+LAN reaches `http://<this computer>:8832` too, where the token is the only gate;
+the service prints that warning in `docker logs`. `--user` keeps
+`channel.jsonl` and its transcript owned by you rather than root, in the mounted
+`$HOME/.config/foo-ai`. The token is an environment variable, so
+`docker inspect foo-ai-channel` shows it to anyone in the `docker` group, as
+`LECTIO_SYNC_TOKEN` is shown for `lectio-sync`. `docker rm -f` removes a
+previous container of the same name and leaves the queue file in place.
+
+### Quick tunnel
+
+`cloudflared` stays on the host, as `cloudflared-lectio.service` does. It reads
+the published loopback port, not the container's name:
+
+```ini
+# /etc/systemd/system/cloudflared-foo.service
+[Unit]
+Description=Cloudflare tunnel for the Foo AI channel
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/cloudflared tunnel --url http://127.0.0.1:8832
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```sh
+sudo systemctl daemon-reload
+sudo systemctl enable --now cloudflared-foo
+journalctl -u cloudflared-foo -n 50 | grep -o 'https://[a-z0-9-]*\.trycloudflare\.com'
+```
+
+The tunnel name changes each time `cloudflared` starts, so read it again after a
+reboot. The token does not change. The phone opens that name, and the console
+program on this computer takes it too, or `http://127.0.0.1:8832` instead:
+
+```sh
+python -m foo_ai --config cli.local.toml --channel https://….trycloudflare.com
+```
+
+### Without Docker
+
+`scripts/serve-channel.sh` runs the same service from this directory on
+`127.0.0.1:8832`, for a machine without Docker. `CHANNEL_PORT` moves the port,
+and the module's own default is 8765.
+
+```sh
+scripts/serve-channel.sh
+```
+
 ## The queue
 
 The queue file is UTF-8 JSONL. Each line is one object, `{"text": "<command>"}`.

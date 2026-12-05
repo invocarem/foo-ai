@@ -2,7 +2,7 @@
 foo-ai.toml
 
 # Local overrides, including secrets such as a topic or an API key.
-.local.toml
+*.local.toml
 
 # Resumed conversations.
 .foo-ai/
