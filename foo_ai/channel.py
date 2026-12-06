@@ -28,13 +28,17 @@ from foo_ai.notify import https_context
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
+DEFAULT_SLOTS = 1
 ANNOUNCE = "foo-ai-channel:"
 MAX_TEXT = 16384
 MAX_BODY = 65536
 MAX_WAIT = 25
 DEFAULT_WAIT = 25
 MAX_LOG = 200
+MAX_LABEL = 64
+MAX_NAME = 32
 PRESENCE_GRACE = 6.0
+CONNECT_GRACE = 30.0
 _ROLES = {"user", "assistant", "error"}
 _PRESENCE = {"idle", "busy"}
 _LOOPBACK = {"127.0.0.1", "localhost", "::1"}
@@ -162,7 +166,7 @@ _PAGE = """\
   form { padding: 0.75rem 1rem 0.9rem; }
   .token label span { display: block; margin-bottom: 0.25rem; color: var(--muted); font-size: 0.8rem; }
   body.ready:not(.token-open) .token { display: none; }
-  input, textarea {
+  input, select, textarea {
     width: 100%;
     font: inherit;
     color: inherit;
@@ -171,6 +175,8 @@ _PAGE = """\
     border-radius: 0.8rem;
     padding: 0.7rem 0.8rem;
   }
+  .target { margin-bottom: 0.55rem; }
+  .target label span { display: block; margin-bottom: 0.25rem; color: var(--muted); font-size: 0.8rem; }
   .composer { display: flex; align-items: flex-end; gap: 0.5rem; margin-top: 0.6rem; }
   textarea { resize: none; max-height: 8rem; min-height: 2.8rem; }
   button[type="submit"] { padding: 0.7rem 1rem; min-height: 2.8rem; }
@@ -192,6 +198,9 @@ _PAGE = """\
 <div class="token">
 <label><span>Token</span><input name="token" type="password" autocomplete="current-password"></label>
 </div>
+<div class="target">
+<label><span>To</span><select name="to" id="to"></select></label>
+</div>
 <div class="composer">
 <textarea name="text" rows="1" placeholder="the next prompt">{text}</textarea>
 <button type="submit">Send</button>
@@ -202,10 +211,12 @@ _PAGE = """\
 const form = document.querySelector("form");
 const tokenInput = form.elements.token;
 const commandInput = form.elements.namedItem("text");
+const targetInput = form.elements.namedItem("to");
 const log = document.querySelector("#log");
 const status = document.querySelector("#status");
 const saved = "foo-ai-channel-token";
 let since = 0;
+let selected = "";
 const stored = localStorage.getItem(saved);
 if (stored) tokenInput.value = stored;
 function currentToken() { return tokenInput.value.trim(); }
@@ -220,12 +231,41 @@ function setStatus(text) { status.textContent = text; }
 function clearPresence() {
   document.body.classList.remove("presence-idle", "presence-busy", "presence-offline");
 }
-function setPresence(state, queued) {
+function optionText(client) {
+  if (!client.name) return "client (no name)";
+  return client.label ? client.name + " · " + client.label : "client " + client.name;
+}
+function renderTargets(list) {
+  const names = list.map((client) => client.name);
+  const keep = names.includes(selected) ? selected : (names[0] || "");
+  targetInput.textContent = "";
+  for (const client of list) {
+    const option = document.createElement("option");
+    option.value = client.name;
+    option.textContent = optionText(client);
+    targetInput.append(option);
+  }
+  const any = document.createElement("option");
+  any.value = "";
+  any.textContent = list.length ? "any client" : "no client is connected";
+  targetInput.append(any);
+  targetInput.value = keep;
+  if (keep !== selected) {
+    selected = keep;
+    log.textContent = "";
+    since = 0;
+  }
+}
+function setPresence(list) {
+  const client = list.find((item) => item.name === selected);
   clearPresence();
-  if (state) document.body.classList.add("presence-" + state);
-  let line = "Foo is not connected.";
-  if (state === "idle") line = "Foo is waiting.";
-  if (state === "busy") line = "Foo is working.";
+  if (!client || client.state === "offline") {
+    setStatus("Foo is not connected.");
+    return;
+  }
+  document.body.classList.add("presence-" + client.state);
+  let line = client.state === "busy" ? "Foo is working." : "Foo is waiting.";
+  const queued = client.queued || 0;
   if (queued === 1) line += " 1 command is on the server.";
   else if (queued > 1) line += " " + queued + " commands are on the server.";
   setStatus(line);
@@ -235,6 +275,8 @@ function fit() {
   commandInput.style.height = Math.min(commandInput.scrollHeight, 128) + "px";
 }
 function addEntry(entry) {
+  since = entry.id;
+  if ((entry.name || "") !== selected) return;
   const row = document.createElement("article");
   row.className = entry.role;
   const who = document.createElement("span");
@@ -243,7 +285,6 @@ function addEntry(entry) {
   body.textContent = entry.text;
   row.append(who, body);
   log.appendChild(row);
-  since = entry.id;
   log.scrollTop = log.scrollHeight;
 }
 async function pull() {
@@ -288,7 +329,9 @@ async function pull() {
   }
   if (!presence.ok) return;
   const report = await presence.json();
-  setPresence(report.state, report.queued || 0);
+  const clients = report.clients || [];
+  renderTargets(clients);
+  setPresence(clients);
 }
 function showNotice(message) {
   let note = document.querySelector(".notice");
@@ -321,7 +364,7 @@ form.addEventListener("submit", async (event) => {
     response = await fetch("/", {
       method: "POST",
       headers: {"Content-Type": "application/json", Authorization: "Bearer " + value},
-      body: JSON.stringify({text: command}),
+      body: JSON.stringify({text: command, to: selected}),
     });
   } catch (err) {
     showNotice("The channel server did not answer.");
@@ -341,6 +384,12 @@ form.addEventListener("submit", async (event) => {
     if (body.error) message = body.error;
   } catch (err) {}
   showNotice(message);
+});
+targetInput.addEventListener("change", () => {
+  selected = targetInput.value;
+  log.textContent = "";
+  since = 0;
+  pull();
 });
 document.body.classList.add("ready");
 if (currentToken().length < 16) showToken(true);
@@ -416,50 +465,55 @@ def render_page(notice: str = "", text: str = "") -> str:
 
 
 class CommandQueue:
-    """The JSONL file: append a command, or take the oldest one.
+    """The JSONL file: append a command, or take the oldest one for a name.
 
     One lock covers the file and the wait, so a blocked take wakes when a
     command is appended. A line that is not a JSON object with a string
-    ``text`` is ignored and left out of the next write.
+    ``text`` is ignored and left out of the next write. ``to`` names the client
+    the line is for; a line with no ``to`` is for whichever client asks first.
     """
 
     def __init__(self, path: Path):
         self.path = path
         self._waiting = threading.Condition()
 
-    def append(self, text: str) -> None:
+    def append(self, text: str, to: str = "") -> None:
         with self._waiting:
             items = self._load()
-            items.append(text)
+            items.append({"text": text, "to": to})
             self._store(items)
-            self._waiting.notify()
+            self._waiting.notify_all()
 
-    def pop(self, wait: float) -> str | None:
-        """The oldest command, or ``None`` when the wait ends with an empty queue."""
+    def pop(self, wait: float, name: str = "") -> str | None:
+        """The oldest command for ``name``, or ``None`` when the wait ends without one."""
         deadline = time.monotonic() + wait
         with self._waiting:
             while True:
                 items = self._load()
-                if items:
-                    text = items.pop(0)
-                    self._store(items)
-                    return text
+                for index, item in enumerate(items):
+                    if item["to"] in {"", name}:
+                        text = items.pop(index)["text"]
+                        self._store(items)
+                        return text
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return None
                 self._waiting.wait(timeout=remaining)
 
-    def pending(self) -> int:
-        """How many commands are still waiting."""
+    def pending(self, name: str | None = None) -> int:
+        """How many commands are waiting, or how many ``name`` would take."""
         with self._waiting:
-            return len(self._load())
+            items = self._load()
+            if name is None:
+                return len(items)
+            return sum(1 for item in items if item["to"] in {"", name})
 
-    def _load(self) -> list[str]:
+    def _load(self) -> list[dict]:
         try:
             raw = self.path.read_text(encoding="utf-8")
         except FileNotFoundError:
             return []
-        items: list[str] = []
+        items: list[dict] = []
         for line in raw.splitlines():
             if not line.strip():
                 continue
@@ -467,15 +521,19 @@ class CommandQueue:
                 value = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if isinstance(value, dict) and isinstance(value.get("text"), str):
-                text = value["text"].strip()
-                if text:
-                    items.append(text)
+            if not isinstance(value, dict) or not isinstance(value.get("text"), str):
+                continue
+            text = value["text"].strip()
+            if not text:
+                continue
+            to = value.get("to")
+            items.append({"text": text, "to": to.strip() if isinstance(to, str) else ""})
         return items
 
-    def _store(self, items: list[str]) -> None:
+    def _store(self, items: list[dict]) -> None:
         text = "".join(
-            json.dumps({"text": item}, ensure_ascii=False) + "\n" for item in items
+            json.dumps({"text": item["text"], "to": item["to"]}, ensure_ascii=False) + "\n"
+            for item in items
         )
         _replace(self.path, text)
 
@@ -517,11 +575,11 @@ class Transcript:
         self.path = path
         self._lock = threading.Lock()
 
-    def append(self, role: str, text: str) -> int:
+    def append(self, role: str, text: str, name: str = "") -> int:
         with self._lock:
             entries = self._load()
             ident = entries[-1]["id"] + 1 if entries else 1
-            entries.append({"id": ident, "role": role, "text": text})
+            entries.append({"id": ident, "role": role, "text": text, "name": name})
             if len(entries) > MAX_LOG:
                 entries = entries[-MAX_LOG:]
             self._store(entries)
@@ -553,7 +611,12 @@ class Transcript:
                 and value["text"].strip()
             ):
                 entries.append(
-                    {"id": value["id"], "role": value["role"], "text": value["text"].strip()}
+                    {
+                        "id": value["id"],
+                        "role": value["role"],
+                        "text": value["text"].strip(),
+                        "name": value["name"].strip() if isinstance(value.get("name"), str) else "",
+                    }
                 )
         return entries
 
@@ -564,31 +627,81 @@ class Transcript:
         _replace(self.path, text)
 
 
-class Presence:
-    """Whether a console program is at the prompt, in a turn, or gone.
+class Clients:
+    """The names the service has handed out, each with a label and a state.
 
-    ``note`` keeps a state until ``ttl`` seconds after the clock ``now``.
-    A later note replaces it. No note, or an expired one, is ``offline``.
+    ``note`` keeps a name's state until ``ttl`` seconds after the clock
+    ``now``. A name with no live lease is free, so ``connect`` hands out the
+    lowest free slot and ``report`` lists only the names the service still
+    hears from. The empty name is the anonymous client an older console
+    program uses, and it never takes a slot.
     """
 
-    def __init__(self, now=None):
+    def __init__(self, slots: int = DEFAULT_SLOTS, now=None):
+        self.slots = slots
         self._now = time.monotonic if now is None else now
         self._lock = threading.Lock()
-        self._state = "offline"
-        self._until = 0.0
+        self._held: dict[str, dict] = {}
 
-    def note(self, state: str, ttl: float) -> None:
+    def connect(self, label: str, ttl: float) -> str | None:
+        """The lowest free slot, held for ``ttl`` seconds, or ``None`` when all are held."""
+        with self._lock:
+            self._expire()
+            for number in range(1, self.slots + 1):
+                name = str(number)
+                if name not in self._held:
+                    self._held[name] = {
+                        "label": label,
+                        "state": "idle",
+                        "until": self._now() + ttl,
+                    }
+                    return name
+            return None
+
+    def note(self, name: str, state: str, ttl: float) -> None:
+        """Record a state for ``name``, keeping the label it was given."""
         if state not in _PRESENCE:
             return
         with self._lock:
-            self._state = state
-            self._until = self._now() + ttl
+            entry = self._held.setdefault(name, {"label": "", "state": state, "until": 0.0})
+            entry["state"] = state
+            entry["until"] = self._now() + ttl
 
-    def state(self) -> str:
+    def release(self, name: str) -> bool:
+        """Give a name back, answering whether it was held."""
         with self._lock:
-            if self._until <= self._now():
-                return "offline"
-            return self._state
+            self._expire()
+            return self._held.pop(name, None) is not None
+
+    def state(self, name: str) -> str:
+        with self._lock:
+            self._expire()
+            entry = self._held.get(name)
+            return entry["state"] if entry is not None else "offline"
+
+    def report(self) -> list[dict]:
+        """Every name the service still hears from, slots first and in order."""
+        with self._lock:
+            self._expire()
+            names = sorted(self._held, key=_name_order)
+            return [
+                {
+                    "name": name,
+                    "label": self._held[name]["label"],
+                    "state": self._held[name]["state"],
+                }
+                for name in names
+            ]
+
+    def _expire(self) -> None:
+        now = self._now()
+        for name in [name for name, entry in self._held.items() if entry["until"] <= now]:
+            del self._held[name]
+
+
+def _name_order(name: str) -> tuple[int, int | str]:
+    """Slots in numeric order, then the anonymous name."""
+    return (0, int(name)) if name.isdigit() else (1, name)
 
 
 class ChannelHandler(BaseHTTPRequestHandler):
@@ -618,6 +731,12 @@ class ChannelHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path, _query = _split(self.path)
+        if path == "/connect":
+            self._connect()
+            return
+        if path == "/release":
+            self._release()
+            return
         if path == "/log":
             self._post_log()
             return
@@ -648,8 +767,12 @@ class ChannelHandler(BaseHTTPRequestHandler):
         if wait is None:
             self._json(400, {"error": "wait must be an integer from 0 to 25"})
             return
-        self.server.presence.note("idle", wait + PRESENCE_GRACE)
-        text = self.server.queue.pop(wait)
+        name = _name(query.get("name"))
+        if name is None or not self._slot(name):
+            self._json(400, {"error": "name must be a slot"})
+            return
+        self.server.clients.note(name, "idle", wait + PRESENCE_GRACE)
+        text = self.server.queue.pop(wait, name)
         if text is None:
             self.send_response(204)
             self.send_header("Content-Length", "0")
@@ -661,11 +784,11 @@ class ChannelHandler(BaseHTTPRequestHandler):
         if not _authorized(_bearer(self.headers.get("Authorization", "")), self.server.token):
             self._json(401, {"error": "unauthorized"})
             return
-        command, error = _command_json(body)
+        command, to, error = _command_json(body)
         if error:
             self._json(400, {"error": error})
             return
-        self.server.queue.append(command)
+        self.server.queue.append(command, to)
         self._json(200, {"ok": True})
 
     def _log(self, query: dict[str, list[str]]) -> None:
@@ -689,21 +812,22 @@ class ChannelHandler(BaseHTTPRequestHandler):
         if _media_type(self.headers.get("Content-Type", "")) != "application/json":
             self._json(400, {"error": "expected a JSON object or a form"})
             return
-        role, text, error = _entry_json(body)
+        role, text, name, error = _entry_json(body)
         if error:
             self._json(400, {"error": error})
             return
-        ident = self.server.transcript.append(role, text)
+        ident = self.server.transcript.append(role, text, name)
         self._json(200, {"ok": True, "id": ident})
 
     def _presence(self) -> None:
         if not _authorized(_bearer(self.headers.get("Authorization", "")), self.server.token):
             self._json(401, {"error": "unauthorized"})
             return
-        self._json(
-            200,
-            {"state": self.server.presence.state(), "queued": self.server.queue.pending()},
-        )
+        entries = [
+            {**entry, "queued": self.server.queue.pending(entry["name"])}
+            for entry in self.server.clients.report()
+        ]
+        self._json(200, {"clients": entries, "queued": self.server.queue.pending()})
 
     def _post_presence(self) -> None:
         if not _authorized(_bearer(self.headers.get("Authorization", "")), self.server.token):
@@ -716,12 +840,64 @@ class ChannelHandler(BaseHTTPRequestHandler):
         if _media_type(self.headers.get("Content-Type", "")) != "application/json":
             self._json(400, {"error": "expected a JSON object or a form"})
             return
-        state, error = _presence_json(body)
+        state, name, error = _presence_json(body)
         if error:
             self._json(400, {"error": error})
             return
-        self.server.presence.note(state, PRESENCE_GRACE)
+        if not self._slot(name):
+            self._json(400, {"error": "name must be a slot"})
+            return
+        self.server.clients.note(name, state, PRESENCE_GRACE)
         self._json(200, {"ok": True})
+
+    def _connect(self) -> None:
+        """Hand out the lowest free name, or refuse when every slot is held."""
+        if not _authorized(_bearer(self.headers.get("Authorization", "")), self.server.token):
+            self._json(401, {"error": "unauthorized"})
+            return
+        body = self._body()
+        if body is None:
+            self._json(400, {"error": "the body is too large"})
+            return
+        if _media_type(self.headers.get("Content-Type", "")) != "application/json":
+            self._json(400, {"error": "expected a JSON object or a form"})
+            return
+        label, error = _label_json(body)
+        if error:
+            self._json(400, {"error": error})
+            return
+        name = self.server.clients.connect(label, CONNECT_GRACE)
+        if name is None:
+            self._json(409, {"error": "no free name"})
+            return
+        self._json(200, {"name": name, "label": label})
+
+    def _release(self) -> None:
+        """Take a name back, so another console program can take the slot."""
+        if not _authorized(_bearer(self.headers.get("Authorization", "")), self.server.token):
+            self._json(401, {"error": "unauthorized"})
+            return
+        body = self._body()
+        if body is None:
+            self._json(400, {"error": "the body is too large"})
+            return
+        if _media_type(self.headers.get("Content-Type", "")) != "application/json":
+            self._json(400, {"error": "expected a JSON object or a form"})
+            return
+        name, error = _release_json(body)
+        if error:
+            self._json(400, {"error": error})
+            return
+        if not self.server.clients.release(name):
+            self._json(400, {"error": "name is not connected"})
+            return
+        self._json(200, {"ok": True})
+
+    def _slot(self, name: str) -> bool:
+        """A name the service hands out, or the anonymous one."""
+        if name == "":
+            return True
+        return name.isdigit() and 1 <= int(name) <= self.server.clients.slots
 
     def _post_form(self, body: bytes) -> None:
         try:
@@ -738,7 +914,11 @@ class ChannelHandler(BaseHTTPRequestHandler):
         if error:
             self._html(400, render_page(error, text))
             return
-        self.server.queue.append(command)
+        to, to_error = _to_text((fields.get("to") or [""])[0])
+        if to_error:
+            self._html(400, render_page(to_error, text))
+            return
+        self.server.queue.append(command, to)
         self.send_response(303)
         self.send_header("Location", "/?sent=1")
         self.send_header("Content-Length", "0")
@@ -795,12 +975,13 @@ class ChannelServer(ThreadingHTTPServer):
         token: str,
         commands: CommandQueue,
         transcript: Transcript | None = None,
+        slots: int = DEFAULT_SLOTS,
     ):
         super().__init__(address, ChannelHandler)
         self.token = token
         self.queue = commands
         self.transcript = Transcript(log_path(commands.path)) if transcript is None else transcript
-        self.presence = Presence()
+        self.clients = Clients(slots)
 
 
 def _split(target: str) -> tuple[str, dict[str, list[str]]]:
@@ -835,50 +1016,116 @@ def _since(query: dict[str, list[str]]) -> int | None:
     return int(text)
 
 
-def _command_json(body: bytes) -> tuple[str, str]:
-    """The command, or an empty command and the error sentence."""
-    try:
-        value = json.loads(body.decode("utf-8"))
-    except (UnicodeError, json.JSONDecodeError):
-        return "", "expected a JSON object or a form"
-    if not isinstance(value, dict):
-        return "", "expected a JSON object or a form"
-    text = value.get("text")
-    if not isinstance(text, str):
-        return "", "text must be a string"
-    return _command_text(text)
-
-
-def _entry_json(body: bytes) -> tuple[str, str, str]:
-    """Role, text, and an error sentence. The sentence is empty when the entry is valid."""
+def _command_json(body: bytes) -> tuple[str, str, str]:
+    """The command, the name it is for, and the error sentence."""
     try:
         value = json.loads(body.decode("utf-8"))
     except (UnicodeError, json.JSONDecodeError):
         return "", "", "expected a JSON object or a form"
     if not isinstance(value, dict):
         return "", "", "expected a JSON object or a form"
-    role = value.get("role")
-    if role not in _ROLES:
-        return "", "", "role must be user, assistant, or error"
     text = value.get("text")
     if not isinstance(text, str):
         return "", "", "text must be a string"
+    to, to_error = _to_text(value.get("to", ""))
+    if to_error:
+        return "", "", to_error
     command, error = _command_text(text)
-    return role, command, error
+    return command, to, error
 
 
-def _presence_json(body: bytes) -> tuple[str, str]:
-    """The state, or an empty state and the error sentence."""
+def _entry_json(body: bytes) -> tuple[str, str, str, str]:
+    """Role, text, name, and an error sentence. The sentence is empty when valid."""
+    try:
+        value = json.loads(body.decode("utf-8"))
+    except (UnicodeError, json.JSONDecodeError):
+        return "", "", "", "expected a JSON object or a form"
+    if not isinstance(value, dict):
+        return "", "", "", "expected a JSON object or a form"
+    role = value.get("role")
+    if role not in _ROLES:
+        return "", "", "", "role must be user, assistant, or error"
+    text = value.get("text")
+    if not isinstance(text, str):
+        return "", "", "", "text must be a string"
+    name = value.get("name", "")
+    if not isinstance(name, str):
+        return "", "", "", "name must be a string"
+    command, error = _command_text(text)
+    return role, command, name.strip()[:MAX_NAME], error
+
+
+def _presence_json(body: bytes) -> tuple[str, str, str]:
+    """The state, the name, and the error sentence."""
+    try:
+        value = json.loads(body.decode("utf-8"))
+    except (UnicodeError, json.JSONDecodeError):
+        return "", "", "expected a JSON object or a form"
+    if not isinstance(value, dict):
+        return "", "", "expected a JSON object or a form"
+    state = value.get("state")
+    if state not in _PRESENCE:
+        return "", "", "state must be idle or busy"
+    name = _name_from(value.get("name"))
+    if name is None:
+        return "", "", "name must be a string"
+    return state, name, ""
+
+
+def _label_json(body: bytes) -> tuple[str, str]:
+    """The label, cut to its limit, and an error sentence."""
     try:
         value = json.loads(body.decode("utf-8"))
     except (UnicodeError, json.JSONDecodeError):
         return "", "expected a JSON object or a form"
     if not isinstance(value, dict):
         return "", "expected a JSON object or a form"
-    state = value.get("state")
-    if state not in _PRESENCE:
-        return "", "state must be idle or busy"
-    return state, ""
+    label = value.get("label", "")
+    if not isinstance(label, str):
+        return "", "label must be a string"
+    return label.strip()[:MAX_LABEL], ""
+
+
+def _release_json(body: bytes) -> tuple[str, str]:
+    """The name to give back, and an error sentence."""
+    try:
+        value = json.loads(body.decode("utf-8"))
+    except (UnicodeError, json.JSONDecodeError):
+        return "", "expected a JSON object or a form"
+    if not isinstance(value, dict):
+        return "", "expected a JSON object or a form"
+    name = value.get("name")
+    if not isinstance(name, str):
+        return "", "name must be a string"
+    return name.strip(), ""
+
+
+def _name(raw: list[str] | None) -> str | None:
+    """The client name in a query, ``""`` when absent, or ``None`` when refused."""
+    if raw is None:
+        return ""
+    name = raw[0].strip()
+    return None if len(name) > MAX_NAME else name
+
+
+def _name_from(value) -> str | None:
+    """The client name in a body, ``""`` when absent, or ``None`` when refused."""
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        return None
+    name = value.strip()
+    return None if len(name) > MAX_NAME else name
+
+
+def _to_text(value) -> tuple[str, str]:
+    """The name a command is for, or an empty name and the error sentence."""
+    if not isinstance(value, str):
+        return "", "to must be a string"
+    to = value.strip()
+    if len(to) > MAX_NAME:
+        return "", "to must be a slot"
+    return to, ""
 
 
 def _command_text(text: str) -> tuple[str, str]:
@@ -899,9 +1146,12 @@ class ChannelClient:
 
     retry_wait = 3.0
 
-    def __init__(self, url: str, token: str, opener=None):
+    def __init__(self, url: str, token: str, name: str = "", label: str = "", opener=None):
         self.url = _root(url)
         self.token = token
+        self.name = name
+        self.label = label[:MAX_LABEL]
+        self.connected = False
         self._opener = opener
         self._held: str | None = None
         self._down = False
@@ -913,8 +1163,11 @@ class ChannelClient:
 
     def take(self, wait: int = 1) -> str | None:
         """One command, or ``None`` when the queue is empty. Raise ``ChannelError`` on failure."""
+        query = f"wait={wait}"
+        if self.name:
+            query += "&name=" + urllib.parse.quote(self.name)
         request = urllib.request.Request(
-            f"{self.url}/next?wait={wait}",
+            f"{self.url}/next?{query}",
             method="GET",
             headers={"Authorization": f"Bearer {self.token}"},
         )
@@ -940,9 +1193,12 @@ class ChannelClient:
         """Post one transcript line. A failure is reported once and does not raise."""
         if role not in _ROLES or not text.strip():
             return
+        payload = {"role": role, "text": text}
+        if self.name:
+            payload["name"] = self.name
         request = urllib.request.Request(
             f"{self.url}/log",
-            data=json.dumps({"role": role, "text": text}, ensure_ascii=False).encode("utf-8"),
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
             method="POST",
             headers={
                 "Authorization": f"Bearer {self.token}",
@@ -986,9 +1242,12 @@ class ChannelClient:
                 self._post_presence("busy")
 
     def _post_presence(self, state: str) -> None:
+        payload = {"state": state}
+        if self.name:
+            payload["name"] = self.name
         request = urllib.request.Request(
             f"{self.url}/presence",
-            data=json.dumps({"state": state}).encode("utf-8"),
+            data=json.dumps(payload).encode("utf-8"),
             method="POST",
             headers={
                 "Authorization": f"Bearer {self.token}",
@@ -1006,6 +1265,67 @@ class ChannelClient:
                 self._report(ChannelError(f"HTTP {status}"))
             else:
                 self._down = False
+        finally:
+            response.close()
+
+    def connect(self) -> str:
+        """Take a name from the service. Raise ``ChannelError`` when none is free."""
+        request = urllib.request.Request(
+            f"{self.url}/connect",
+            data=json.dumps({"label": self.label}, ensure_ascii=False).encode("utf-8"),
+            method="POST",
+            headers={
+                "Authorization": f"Bearer {self.token}",
+                "Content-Type": "application/json",
+            },
+        )
+        try:
+            response = self._send(request, 10)
+        except ChannelError as exc:
+            if str(exc) == "HTTP 409":
+                raise ChannelError("no free name") from None
+            raise
+        try:
+            status = getattr(response, "status", None) or response.getcode()
+            raw = response.read()
+        finally:
+            response.close()
+        if status != 200:
+            raise ChannelError(f"HTTP {status}")
+        try:
+            value = json.loads(raw.decode("utf-8"))
+        except (UnicodeError, json.JSONDecodeError):
+            raise ChannelError("") from None
+        if not isinstance(value, dict) or not isinstance(value.get("name"), str):
+            raise ChannelError("") from None
+        self.name = value["name"]
+        self.connected = True
+        self._down = False
+        return self.name
+
+    def release(self) -> None:
+        """Give the name back, so another program can take the slot."""
+        if not self.connected:
+            return
+        request = urllib.request.Request(
+            f"{self.url}/release",
+            data=json.dumps({"name": self.name}).encode("utf-8"),
+            method="POST",
+            headers={
+                "Authorization": f"Bearer {self.token}",
+                "Content-Type": "application/json",
+            },
+        )
+        self.connected = False
+        try:
+            response = self._send(request, 10)
+        except ChannelError as exc:
+            self._report(exc)
+            return
+        try:
+            status = getattr(response, "status", None) or response.getcode()
+            if status != 200:
+                self._report(ChannelError(f"HTTP {status}"))
         finally:
             response.close()
 
@@ -1182,12 +1502,19 @@ class TranscriptSink:
         return text
 
 
-def make_channel(url: str | None, token: str) -> ChannelClient | None:
+def make_channel(
+    url: str | None,
+    token: str,
+    label: str = "",
+) -> ChannelClient | None:
     """The reader for this run, or ``None`` when the channel stays off.
 
     A URL that fails the check, or a token that is too short or contains
     whitespace, prints one line on standard error and leaves the run without
     a channel. ``url`` of ``None`` is the flag left off, and prints nothing.
+    The service hands out the name and the run prints the name it took; a
+    service with every slot held prints one line and leaves the run without a
+    channel.
     """
     if url is None:
         return None
@@ -1197,17 +1524,31 @@ def make_channel(url: str | None, token: str) -> ChannelClient | None:
     if not valid_channel_token(token):
         sys.stderr.write("channel has no token\n")
         return None
-    return ChannelClient(url, token)
+    client = ChannelClient(url, token, label=label)
+    try:
+        chosen = client.connect()
+    except ChannelError as exc:
+        detail = str(exc)
+        sys.stderr.write(f"channel failed: {detail}\n" if detail else "channel failed\n")
+        return None
+    sys.stderr.write(f"channel name: {chosen}\n")
+    return client
 
 
-def open_server(host: str, port: int, token: str, path: Path) -> ChannelServer:
+def open_server(
+    host: str,
+    port: int,
+    token: str,
+    path: Path,
+    slots: int = DEFAULT_SLOTS,
+) -> ChannelServer:
     """Bind, warn when the host is not loopback, and print the URL."""
     if host not in _LOOPBACK:
         sys.stderr.write(
             f"warning: {host} serves the channel off the loopback interface, "
             "and the token is the only gate\n"
         )
-    server = ChannelServer((host, port), token, CommandQueue(path))
+    server = ChannelServer((host, port), token, CommandQueue(path), slots=slots)
     bound = server.server_address
     print(f"{ANNOUNCE} http://{bound[0]}:{bound[1]}/", flush=True)
     return server
@@ -1219,6 +1560,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, metavar="PORT")
     parser.add_argument("--file", default=None, metavar="PATH")
     parser.add_argument("--token", default=None, metavar="TOKEN")
+    parser.add_argument(
+        "--slots",
+        type=int,
+        default=DEFAULT_SLOTS,
+        metavar="COUNT",
+        help="how many console programs may hold a name (default: 1)",
+    )
     return parser
 
 
@@ -1246,6 +1594,9 @@ def main(argv: list[str] | None = None) -> int:
     if not 0 <= args.port < 65536:
         sys.stderr.write(f"port {args.port} is outside 0..65535\n")
         return 1
+    if args.slots < 1:
+        sys.stderr.write("slots must be a positive integer\n")
+        return 1
     path = Path(args.file).expanduser() if args.file else default_channel_file()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -1253,7 +1604,7 @@ def main(argv: list[str] | None = None) -> int:
         sys.stderr.write(f"cannot write {path}: {exc}\n")
         return 1
     try:
-        server = open_server(args.host, args.port, token, path)
+        server = open_server(args.host, args.port, token, path, args.slots)
     except OSError as exc:
         sys.stderr.write(f"cannot listen on {args.host}:{args.port}: {exc}\n")
         return 1

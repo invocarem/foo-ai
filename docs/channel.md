@@ -16,6 +16,12 @@ connected. The interactive session is what executes a line, so that process
 has to be left running. A one-shot `foo-ai "do the thing"` ignores the channel
 and exits when the answer prints.
 
+One service can hold several console programs, one per repository or one per
+computer. Each takes a name from the service's pool when it starts, and the
+page lists those names and sends a command to the one you pick. A name is not
+handed out again until the program that holds it gives it back, or stops
+answering for 6 seconds. A service started with `--slots 5` holds five.
+
 This is the same shape as a home sync service: one process, a URL, a port, and
 a bearer token. A quick tunnel can publish the URL for the phone:
 
@@ -46,6 +52,7 @@ beside a console session.
 | `--port` | Bind port. Default `8765`. `0` asks the operating system for a free port. |
 | `--file PATH` | The queue file. Default: `channel.jsonl` in the user's configuration directory, beside the settings file. `FOO_AI_CONFIG_DIR` moves that directory, as it does for the settings file. |
 | `--token TOKEN` | The bearer token. When the flag is absent, `FOO_AI_CHANNEL_TOKEN` is used. |
+| `--slots COUNT` | How many console programs may hold a name at once. Default `1`. |
 
 The token is required. A missing token prints `channel has no token` on
 standard error and exits 1, before the process listens. A token shorter than
@@ -54,7 +61,8 @@ standard error and exits 1, before the process listens. A token shorter than
 A port outside `0..65535` prints `port {port} is outside 0..65535` and exits 1.
 A bind that fails prints `cannot listen on {host}:{port}: {error}` and exits 1.
 A queue file whose directory cannot be created prints `cannot write {path}: {error}`
-and exits 1.
+and exits 1. A slot count below 1 prints `slots must be a positive integer` and
+exits 1.
 
 When the listen succeeds, the process prints one line on standard output:
 
@@ -93,7 +101,8 @@ docker run -d --restart unless-stopped \
   -e FOO_AI_CONFIG_DIR=/data \
   -e FOO_AI_CHANNEL_TOKEN="$(scripts/channel-token.sh)" \
   --user "$(id -u):$(id -g)" \
-  foo-ai-channel
+  foo-ai-channel \
+  python -m foo_ai.channel --host 0.0.0.0 --port 8832 --slots 5
 docker logs foo-ai-channel
 ```
 
@@ -104,7 +113,9 @@ the service prints that warning in `docker logs`. `--user` keeps
 `$HOME/.config/foo-ai`. The token is an environment variable, so
 `docker inspect foo-ai-channel` shows it to anyone in the `docker` group, as
 `LECTIO_SYNC_TOKEN` is shown for `lectio-sync`. `docker rm -f` removes a
-previous container of the same name and leaves the queue file in place.
+previous container of the same name and leaves the queue file in place. The
+trailing command replaces the image's own `CMD`, so this service hands out five
+names; drop `--slots 5` for one.
 
 ### Quick tunnel
 
@@ -145,7 +156,8 @@ python -m foo_ai --config cli.local.toml --channel https://….trycloudflare.com
 
 `scripts/serve-channel.sh` runs the same service from this directory on
 `127.0.0.1:8832`, for a machine without Docker. `CHANNEL_PORT` moves the port,
-and the module's own default is 8765.
+and the module's own default is 8765. Flags after the script reach
+`foo_ai.channel`, so `scripts/serve-channel.sh --slots 5` holds five names.
 
 ```sh
 scripts/serve-channel.sh
@@ -153,21 +165,26 @@ scripts/serve-channel.sh
 
 ## The queue
 
-The queue file is UTF-8 JSONL. Each line is one object, `{"text": "<command>"}`.
-A missing file is an empty queue. The service creates the file's directory on
-startup and writes the file, private to the user where the platform has file
-modes, by replacing a temporary file in that directory. A line that is not a
-JSON object with a string `text` is ignored and left out of the next write.
+The queue file is UTF-8 JSONL. Each line is one object,
+`{"text": "<command>", "to": "<name>"}`. A missing file is an empty queue. The
+service creates the file's directory on startup and writes the file, private to
+the user where the platform has file modes, by replacing a temporary file in
+that directory. A line that is not a JSON object with a string `text` is
+ignored and left out of the next write. `to` names the console program the line
+is for; a line with no `to`, or an empty one, is for whichever program asks
+first.
 
 The page does not show this queue. It shows the transcript below. A line stays
-until a `GET /next` takes it.
-The take removes the line before the response is finished. Two console
-programs polling the same service share one queue: the first take gets the
-line. A line taken and then lost, because the process died before the console
-program ran it, is gone. A service restart keeps the lines still in the file.
+until a `GET /next` for its name, or for no name, takes it.
+The take removes the line before the response is finished. Two programs with
+different names each take only their own lines and the lines for nobody; the
+first take of one line wins, so two programs polling with the same name still
+share it. A line taken and then lost, because the process died before the
+console program ran it, is gone. A service restart keeps the lines still in the
+file, including lines whose name is not held at the moment.
 
-The text is stripped. It must be non-empty and at most 16384 characters. The
-request body must be at most 65536 bytes.
+The text is stripped. It must be non-empty and at most 16384 characters. `to`
+is at most 32 characters. The request body must be at most 65536 bytes.
 
 ## The transcript
 
@@ -176,50 +193,62 @@ keeps its transcript in `channel-log.jsonl` in the same directory. Each line
 is one object:
 
 ```json
-{"id": 1, "role": "user", "text": "hi"}
-{"id": 2, "role": "assistant", "text": "Hello."}
+{"id": 1, "role": "user", "text": "hi", "name": "1"}
+{"id": 2, "role": "assistant", "text": "Hello.", "name": "1"}
 ```
 
 `role` is `user`, `assistant`, or `error`. `id` starts at 1 and increases by
 one. A missing file is an empty transcript. The same private, atomic replace
 used for the queue writes this file. A line that is not a JSON object with an
-integer `id`, a known `role`, and a string `text` is ignored and left out of
-the next write. The file keeps the newest 200 entries.
+integer `id`, a known `role`, a string `text`, and a string `name` when it is
+there is ignored and left out of the next write. The file keeps the newest 200
+entries.
 
 The console program posts a `user` line when a prompt is about to run, an
 `assistant` line with the answer text once the turn finishes, and an `error`
-line when the turn fails. Tool traces and reasoning stay on the console. A
-local command such as `/jobs`, `/reset`, or `/exit` is not posted. A post that
-fails prints the same `channel failed:` line as a poll and does not fail the
-turn.
+line when the turn fails, each with the name it holds. A program without a name
+posts no `name`, and the page shows those entries under `client (no name)`.
+Tool traces and reasoning stay on the console. A local command such as `/jobs`,
+`/reset`, or `/exit` is not posted. A post that fails prints the same
+`channel failed:` line as a poll and does not fail the turn.
 
 ## The HTTP API
 
 `GET /` is the phone page. It needs no token. The page is a chat: a transcript
 region, `id="log"`, and one form at the bottom. The form has a password field
-named `token`, a command field named `text` whose placeholder is `the next
-prompt`, and a button labelled `Send`. The form posts to `/` as
-`application/x-www-form-urlencoded`. `GET /?sent=1` shows the sentence `Sent.`
-above the form. No other query shows that sentence.
+named `token`, a select named `to`, a command field named `text` whose
+placeholder is `the next prompt`, and a button labelled `Send`. The form posts
+to `/` as `application/x-www-form-urlencoded`. `GET /?sent=1` shows the sentence
+`Sent.` above the form. No other query shows that sentence.
 
 The token field stays visible until a transcript request succeeds. A `Token`
 button shows it again. The page script keeps the token in `localStorage`
 under `foo-ai-channel-token` and asks `GET /log?since=<id>` and `GET /presence`
-every 2 seconds. Each new entry is added to the transcript region. A user
-line is marked `You`, an assistant line is marked `Foo`, and an error line
-is marked `Error`. Enter sends the command. Shift+Enter inserts a newline.
-The token is not written into the page.
+every 2 seconds. Each new entry whose `name` is the selected one is added to the
+transcript region. A user line is marked `You`, an assistant line is marked
+`Foo`, and an error line is marked `Error`. Enter sends the command.
+Shift+Enter inserts a newline. The token is not written into the page.
 
-The status line, `id="status"`, says which console program the service has
-heard from:
+The select lists the names `GET /presence` reports, as `2 · repo-c@latitude`,
+then an `any client` entry whose value is empty. The selected name is kept in
+the page and sent as `to`; changing it clears the transcript region and asks for
+the entries again. A name the service stops reporting drops out, and the page
+falls back to the first name it still has, or to `any client`.
 
-| Service report | Status line |
+The status line, `id="status"`, says what the selected name is doing:
+
+| Service report for the name | Status line |
 | --- | --- |
-| `offline`, nothing queued | `Foo is not connected.` |
+| Not listed | `Foo is not connected.` |
 | `idle`, nothing queued | `Foo is waiting.` |
 | `busy`, nothing queued | `Foo is working.` |
 | Any state, one command queued | The same sentence, then `1 command is on the server.` |
 | Any state, more than one queued | The same sentence, then `N commands are on the server.` |
+
+The count is the commands the name would take: the lines addressed to it and
+the lines addressed to nobody. With `any client` selected the line speaks for
+the anonymous client, so it says `Foo is not connected.` unless a program
+without a name is connected.
 
 A send from the page script shows `Sent.` above the form. That sentence means
 the service stored the command. It does not mean the console program has
@@ -229,47 +258,80 @@ taken it.
 
 | Body | Token | Success |
 | --- | --- | --- |
-| `Content-Type: application/json`, `{"text": "summarize the parser"}` | `Authorization: Bearer <token>` | `200` and `{"ok": true}` |
-| A form with `token` and `text` | The `token` field | `303` to `/?sent=1` |
+| `Content-Type: application/json`, `{"text": "summarize the parser", "to": "2"}` | `Authorization: Bearer <token>` | `200` and `{"ok": true}` |
+| A form with `token`, `text`, and `to` | The `token` field | `303` to `/?sent=1` |
+
+`to` is optional and names the console program the command is for; without it
+the command is for whoever asks first. A command for a name nobody holds stays
+in the queue.
 
 The JSON success is `Content-Type: application/json`. The form success carries
 `Location: /?sent=1`. A form that fails answers with the page again, the error
 sentence in a paragraph, and the command field refilled. The token is not
 written into the page.
 
+`POST /connect` takes a name. The body is JSON, `{"label": "repo-a@latitude"}`,
+and the bearer token is required. The label is optional, is cut to 64
+characters, and is only what the page shows. Success is `200` and
+`{"name": "1", "label": "repo-a@latitude"}`: the lowest free name from `1` to
+the slot count, held for 30 seconds or until the program's first poll or
+presence post takes over the 6-second lease. When every name is held the answer
+is `409` and `{"error": "no free name"}`.
+
+`POST /release` gives a name back. The body is JSON, `{"name": "1"}`, and the
+bearer token is required. Success is `200` and `{"ok": true}`. A name that is
+not held answers `400` and `{"error": "name is not connected"}`.
+
 `GET /next` is the console program. It requires the bearer token. `wait` is
 the number of seconds to hold an empty queue. A missing `wait` is 25. `wait`
-must be an integer from 0 to 25.
+must be an integer from 0 to 25. `name` is the client name; without it the call
+speaks for the anonymous client and takes only the lines addressed to nobody. A
+name that is neither empty nor a slot of this service answers `400` and
+`{"error": "name must be a slot"}`.
 
 | Queue | Answer |
 | --- | --- |
-| A line is waiting, or one arrives while the handler waits | `200` and `{"text": "<command>"}`. The line is removed. |
-| Still empty when the wait ends | `204` and an empty body. |
+| A line for the name, a line for nobody, or one that arrives while the handler waits | `200` and `{"text": "<command>"}`. The line is removed. |
+| Nothing for the name when the wait ends | `204` and an empty body. |
 
 A second `GET /next` blocked on an empty queue is woken by the append. It
-takes the next line, or waits out what remains of its own wait.
+takes the next line that matches its name, or waits out what remains of its own
+wait.
 
 `POST /log` appends one transcript entry. The body is JSON,
-`{"role": "user", "text": "hi"}`, and the bearer token is required. Success is
-`200` and `{"ok": true, "id": 1}`. `role` must be `user`, `assistant`, or
-`error`. The text follows the same empty, length, and size rules as a command.
+`{"role": "user", "text": "hi", "name": "1"}`, and the bearer token is
+required. Success is `200` and `{"ok": true, "id": 1}`. `role` must be `user`,
+`assistant`, or `error`. `name` is optional. The text follows the same empty,
+length, and size rules as a command.
 
 `GET /log` returns the entries whose `id` is greater than `since`. A missing
-`since` is 0. The body is `{"entries": [{"id": 1, "role": "user", "text": "hi"}]}`.
+`since` is 0. The body is
+`{"entries": [{"id": 1, "role": "user", "text": "hi", "name": "1"}]}`.
 `since` must be an integer from 0 up.
 
-`GET /presence` reports the console program. The bearer token is required.
-The body is `{"state": "offline", "queued": 0}`. `state` is `offline`,
-`idle`, or `busy`. `queued` is how many commands are still in the queue.
-`offline` is the state when the service has not heard from a console program
-in the last 6 seconds. `GET /next` counts as `idle` for its `wait` plus those
-6 seconds, because the program is at the prompt for the whole poll. A poll
-that takes a command does not by itself mean the program is working.
+`GET /presence` reports the names the service hears from. The bearer token is
+required. The body is:
 
-`POST /presence` sets that state. The body is JSON, `{"state": "busy"}` or
-`{"state": "idle"}`, and the bearer token is required. Success is `200` and
-`{"ok": true}`. The state lasts 6 seconds from that post, or until a later
-poll or post replaces it.
+```json
+{"clients": [{"name": "1", "label": "repo-a@latitude", "state": "idle", "queued": 0}], "queued": 0}
+```
+
+`clients` lists the names with a live lease, slots first and in numeric order,
+then the anonymous name. `state` is `idle` or `busy`; a name with no live lease
+is not listed, and the page calls that `not connected`. `queued` on a client is
+how many commands that name would take, and the top-level `queued` is every
+command in the queue. A name drops out when the service has not heard from it in
+the last 6 seconds. `GET /next` counts as `idle` for its `wait` plus those
+6 seconds, because the program is at the prompt for the whole poll. A poll that
+takes a command does not by itself mean the program is working.
+
+`POST /presence` sets a state. The body is JSON,
+`{"state": "busy", "name": "1"}` or `{"state": "idle", "name": "1"}`, and the
+bearer token is required. `name` is optional, and a body without one speaks for
+the anonymous client. Success is `200` and `{"ok": true}`. The state lasts
+6 seconds from that post, or until a later poll or post replaces it. A name that
+is neither empty nor a slot of this service answers `400` and
+`{"error": "name must be a slot"}`.
 
 Any other path answers `404` and `{"error": "not found"}`.
 
@@ -279,12 +341,19 @@ Any other path answers `404` and `{"error": "not found"}`.
 | Empty command | 400 | `{"error": "the prompt is empty"}` |
 | Command longer than 16384 characters | 400 | `{"error": "the prompt is too long"}` |
 | `text` that is not a string | 400 | `{"error": "text must be a string"}` |
+| `to` that is not a string | 400 | `{"error": "to must be a string"}` |
+| `to` longer than 32 characters | 400 | `{"error": "to must be a slot"}` |
 | `role` that is not `user`, `assistant`, or `error` | 400 | `{"error": "role must be user, assistant, or error"}` |
 | `state` that is not `idle` or `busy` | 400 | `{"error": "state must be idle or busy"}` |
 | A body that is not a JSON object or a form | 400 | `{"error": "expected a JSON object or a form"}` |
 | `since` that is not an integer from 0 up | 400 | `{"error": "since must be an integer from 0 up"}` |
 | A body larger than 65536 bytes | 400 | `{"error": "the body is too large"}` |
 | `wait` that is not an integer from 0 to 25 | 400 | `{"error": "wait must be an integer from 0 to 25"}` |
+| `name` that is neither empty nor a slot | 400 | `{"error": "name must be a slot"}` |
+| `name` that is not a string | 400 | `{"error": "name must be a string"}` |
+| `label` that is not a string | 400 | `{"error": "label must be a string"}` |
+| `POST /connect` with every name held | 409 | `{"error": "no free name"}` |
+| `POST /release` of a name that is not held | 400 | `{"error": "name is not connected"}` |
 
 A form failure uses the same sentence in the page, with the status from the
 table. A JSON failure is `Content-Type: application/json`. The token is
@@ -312,26 +381,40 @@ reads `token` and does not write the table. The URL is the flag, because a
 quick-tunnel name changes and the token does not. The desktop page does not
 read or write `[channel]`.
 
+The name always comes from the service: a slot from `1` to the slot count,
+handed out by `POST /connect`. The program sends the workspace folder and this
+computer as its label, and prints `channel name: 1` on standard error; that name
+is then on every poll, presence post, and transcript entry. A service with every
+slot held prints `channel failed: no free name` and the run continues with the
+channel off.
+
 A URL that fails the check prints `channel url must start with http:// or https://`
 on standard error, and the run continues with the channel off. A run with no
 token from any of the three places prints `channel has no token` and continues
-with the channel off. Both lines are printed before the MCP servers start. A
+with the channel off. Those lines are printed before the MCP servers start. A
 settings file that cannot be parsed still prints its own error once; the flag
 and the environment variable can still supply the token. A one-shot run does
-not read the channel, does not check the URL or the token, and prints neither
-line.
+not read the channel, does not check the URL or the token, and prints none of
+those lines.
 
 At the `>` prompt the program waits for a typed line and for the service.
 A typed line that is already waiting runs first. Otherwise it calls
-`GET /next?wait=1`. A line the service returns is written after the prompt,
-including a final newline, and then run. A typed line that arrives while that
-call is in flight runs instead, and the service line is held for the next
+`GET /next?wait=1&name=1`. A line the service returns is written after the
+prompt, including a final newline, and then run. A typed line that arrives while
+that call is in flight runs instead, and the service line is held for the next
 prompt, where it runs before a newer typed line. The service is not asked
 during a request, an approval, or a question, so a command posted then stays
 in the queue until the prompt returns. For that whole turn the program posts
-`{"state": "busy"}` at once and again every 2 seconds. A post that fails
-prints the same `channel failed:` line as a poll and does not fail the turn.
-When the prompt returns, the next `GET /next` replaces `busy` with `idle`.
+`{"state": "busy", "name": "1"}` at once and again every 2 seconds. A post that
+fails prints the same `channel failed:` line as a poll and does not fail the
+turn. When the prompt returns, the next `GET /next` replaces `busy` with
+`idle`.
+
+When the session ends — `/exit`, end of file on a terminal, or Ctrl-C at the
+prompt — the program calls `POST /release` once, so the name is free at once. A
+release that fails prints the same `channel failed:` line and does not change
+the exit code. A program that dies without releasing frees its name when the
+6-second lease runs out.
 
 A line from the service is one command. Slash commands work as they do when
 typed, including `/exit`. An empty line is ignored. A command may contain

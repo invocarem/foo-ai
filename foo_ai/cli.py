@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import socket
 import sys
 from pathlib import Path
 
@@ -225,7 +226,11 @@ def _run(args, workspace: Path) -> int:
     # missing token before any MCP server starts.
     channel = None
     if not args.prompt:
-        channel = make_channel(args.channel, _channel_token(args, channel_settings))
+        channel = make_channel(
+            args.channel,
+            _channel_token(args, channel_settings),
+            _channel_label(workspace),
+        )
     pool = McpPool(config.mcp_servers)
     agent = None
     try:
@@ -508,7 +513,32 @@ def _channel_token(args, settings: dict | None) -> str:
     return token if isinstance(token, str) else ""
 
 
+def _channel_label(workspace: Path) -> str:
+    """What the page shows beside the name: the workspace folder and this computer."""
+    return f"{workspace.name}@{socket.gethostname()}"
+
+
+def _release_channel(channel: ChannelClient | None) -> None:
+    """Give the name back when the session ends, so the slot is free at once."""
+    release = None if channel is None else getattr(channel, "release", None)
+    if release is not None:
+        release()
+
+
 def _interactive(
+    agent: Agent,
+    confirmer: Confirmer,
+    notifier: Notifier | None = None,
+    channel: ChannelClient | None = None,
+) -> int:
+    """The prompt, with the channel name given back however the session ends."""
+    try:
+        return _prompt_loop(agent, confirmer, notifier, channel)
+    finally:
+        _release_channel(channel)
+
+
+def _prompt_loop(
     agent: Agent,
     confirmer: Confirmer,
     notifier: Notifier | None = None,

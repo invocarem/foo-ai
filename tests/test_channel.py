@@ -22,8 +22,8 @@ from foo_ai.channel import (
     ChannelClient,
     ChannelError,
     ChannelServer,
+    Clients,
     CommandQueue,
-    Presence,
     TranscriptSink,
     main,
     make_channel,
@@ -55,8 +55,8 @@ def _request(
 class Running:
     """One service on a free port, stopped when the test ends."""
 
-    def __init__(self, path: Path, token: str = TOKEN):
-        self.server = ChannelServer(("127.0.0.1", 0), token, CommandQueue(path))
+    def __init__(self, path: Path, token: str = TOKEN, slots: int = 1):
+        self.server = ChannelServer(("127.0.0.1", 0), token, CommandQueue(path), slots=slots)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
         self.port = self.server.server_address[1]
@@ -82,20 +82,52 @@ class Running:
         )
 
 
-class PresenceTests(unittest.TestCase):
+class ClientsTests(unittest.TestCase):
     def test_a_note_expires_and_a_later_note_replaces_it(self):
         now = [0.0]
-        presence = Presence(now=lambda: now[0])
-        self.assertEqual(presence.state(), "offline")
-        presence.note("idle", 6)
-        self.assertEqual(presence.state(), "idle")
+        clients = Clients(now=lambda: now[0])
+        self.assertEqual(clients.state("1"), "offline")
+        clients.note("1", "idle", 6)
+        self.assertEqual(clients.state("1"), "idle")
         now[0] = 6
-        self.assertEqual(presence.state(), "offline")
-        presence.note("busy", 6)
+        self.assertEqual(clients.state("1"), "offline")
+        clients.note("1", "busy", 6)
         now[0] = 11.9
-        self.assertEqual(presence.state(), "busy")
-        presence.note("idle", 6)
-        self.assertEqual(presence.state(), "idle")
+        self.assertEqual(clients.state("1"), "busy")
+        clients.note("1", "idle", 6)
+        self.assertEqual(clients.state("1"), "idle")
+
+    def test_a_name_is_handed_out_once_and_comes_back_on_release(self):
+        clients = Clients(slots=2)
+        self.assertEqual(clients.connect("repo-a@latitude", 30), "1")
+        self.assertEqual(clients.connect("repo-c@latitude", 30), "2")
+        self.assertIsNone(clients.connect("repo-d@latitude", 30))
+        self.assertEqual(
+            clients.report(),
+            [
+                {"name": "1", "label": "repo-a@latitude", "state": "idle"},
+                {"name": "2", "label": "repo-c@latitude", "state": "idle"},
+            ],
+        )
+        self.assertTrue(clients.release("1"))
+        self.assertFalse(clients.release("1"))
+        self.assertEqual(clients.connect("repo-d@latitude", 30), "1")
+
+    def test_a_name_that_stops_answering_is_free_again(self):
+        now = [0.0]
+        clients = Clients(slots=1, now=lambda: now[0])
+        self.assertEqual(clients.connect("repo-a@latitude", 6), "1")
+        self.assertIsNone(clients.connect("repo-c@latitude", 6))
+        now[0] = 6
+        self.assertEqual(clients.report(), [])
+        self.assertEqual(clients.connect("repo-c@latitude", 6), "1")
+
+    def test_the_anonymous_name_never_takes_a_slot(self):
+        clients = Clients(slots=1)
+        self.assertEqual(clients.connect("repo-a@latitude", 30), "1")
+        clients.note("", "busy", 6)
+        self.assertEqual(clients.state(""), "busy")
+        self.assertEqual([entry["name"] for entry in clients.report()], ["1", ""])
 
 
 class QueueTests(unittest.TestCase):
@@ -117,6 +149,25 @@ class QueueTests(unittest.TestCase):
             if os.name != "nt":
                 self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
+    def test_a_line_waits_for_the_name_it_is_for(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "channel.jsonl"
+            queue = CommandQueue(path)
+            queue.append("for two", "2")
+            queue.append("for anyone")
+            queue.append("for one", "1")
+            self.assertEqual(
+                json.loads(path.read_text(encoding="utf-8").splitlines()[0]),
+                {"text": "for two", "to": "2"},
+            )
+            self.assertEqual(queue.pending(), 3)
+            self.assertEqual(queue.pending("1"), 2)
+            self.assertEqual(queue.pop(0, "1"), "for anyone")
+            self.assertEqual(queue.pop(0, "1"), "for one")
+            self.assertIsNone(queue.pop(0, "1"))
+            self.assertEqual(queue.pop(0, "2"), "for two")
+            self.assertEqual(path.read_text(encoding="utf-8"), "")
+
 
 class ServiceTests(unittest.TestCase):
     def setUp(self):
@@ -136,6 +187,8 @@ class ServiceTests(unittest.TestCase):
         self.assertIn(">Send<", page)
         self.assertIn('name="token"', page)
         self.assertIn('name="text"', page)
+        self.assertIn('name="to"', page)
+        self.assertIn("renderTargets", page)
         self.assertIn("foo-ai-channel-token", page)
         self.assertIn("localStorage", page)
         self.assertIn("/presence", page)
@@ -229,6 +282,15 @@ class ServiceTests(unittest.TestCase):
         client = ChannelClient(f"http://127.0.0.1:{self.running.port}", TOKEN)
         client.publish("user", "hi")
         client.publish("assistant", "Hello.")
+        self.running.request(
+            "POST",
+            "/log",
+            json.dumps({"role": "user", "text": "named", "name": "2"}).encode("utf-8"),
+            {
+                "Authorization": f"Bearer {TOKEN}",
+                "Content-Type": "application/json",
+            },
+        )
         status, body, _location = self.running.request(
             "GET",
             "/log?since=0",
@@ -237,8 +299,8 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(status, 200)
         entries = json.loads(body)["entries"]
         self.assertEqual(
-            [(item["role"], item["text"]) for item in entries],
-            [("user", "hi"), ("assistant", "Hello.")],
+            [(item["role"], item["text"], item["name"]) for item in entries],
+            [("user", "hi", ""), ("assistant", "Hello.", ""), ("user", "named", "2")],
         )
         status, body, _location = self.running.request(
             "GET",
@@ -269,42 +331,144 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertEqual(json.loads(body)["error"], "since must be an integer from 0 up")
 
-    def test_presence_stays_offline_until_the_console_checks_in(self):
+    def test_presence_lists_the_names_the_service_hears_from(self):
         status, body, _location = self._presence()
         self.assertEqual(status, 200)
-        self.assertEqual(json.loads(body), {"state": "offline", "queued": 0})
+        self.assertEqual(json.loads(body), {"clients": [], "queued": 0})
         self.running.post_json("later")
         status, body, _location = self._presence()
-        self.assertEqual(json.loads(body), {"state": "offline", "queued": 1})
+        self.assertEqual(json.loads(body), {"clients": [], "queued": 1})
         client = ChannelClient(f"http://127.0.0.1:{self.running.port}", TOKEN)
         self.assertEqual(client.take(0), "later")
         status, body, _location = self._presence()
-        self.assertEqual(json.loads(body), {"state": "idle", "queued": 0})
+        self.assertEqual(
+            json.loads(body),
+            {"clients": [{"name": "", "label": "", "state": "idle", "queued": 0}], "queued": 0},
+        )
         client.mark_busy(True)
         status, body, _location = self._presence()
-        self.assertEqual(json.loads(body)["state"], "busy")
+        self.assertEqual(json.loads(body)["clients"][0]["state"], "busy")
         client.mark_busy(False)
         self.assertIsNone(client.take(0))
         status, body, _location = self._presence()
-        self.assertEqual(json.loads(body)["state"], "idle")
+        self.assertEqual(json.loads(body)["clients"][0]["state"], "idle")
 
-    def test_presence_rejects_a_bad_state_and_a_bad_token(self):
-        status, body, _location = self.running.request(
-            "POST",
-            "/presence",
-            json.dumps({"state": "gone"}).encode("utf-8"),
-            {
-                "Authorization": f"Bearer {TOKEN}",
-                "Content-Type": "application/json",
-            },
-        )
-        self.assertEqual(status, 400)
-        self.assertEqual(json.loads(body)["error"], "state must be idle or busy")
+    def test_presence_rejects_a_bad_state_a_bad_name_and_a_bad_token(self):
+        cases = [
+            ({"state": "gone"}, "state must be idle or busy"),
+            ({"state": "busy", "name": "9"}, "name must be a slot"),
+            ({"state": "busy", "name": 3}, "name must be a string"),
+        ]
+        for payload, error in cases:
+            with self.subTest(error=error):
+                status, body, _location = self.running.request(
+                    "POST",
+                    "/presence",
+                    json.dumps(payload).encode("utf-8"),
+                    {
+                        "Authorization": f"Bearer {TOKEN}",
+                        "Content-Type": "application/json",
+                    },
+                )
+                self.assertEqual(status, 400)
+                self.assertEqual(json.loads(body)["error"], error)
         status, body, _location = self.running.request("GET", "/presence")
         self.assertEqual(status, 401)
         self.assertEqual(json.loads(body)["error"], "unauthorized")
         status, body, _location = self._presence()
-        self.assertEqual(json.loads(body)["state"], "offline")
+        self.assertEqual(json.loads(body), {"clients": [], "queued": 0})
+
+    def test_connect_hands_out_a_name_and_a_full_pool_is_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            running = Running(Path(directory) / "channel.jsonl", slots=2)
+            self.addCleanup(running.close)
+
+            def connect(label: str):
+                status, body, _location = running.request(
+                    "POST",
+                    "/connect",
+                    json.dumps({"label": label}).encode("utf-8"),
+                    {
+                        "Authorization": f"Bearer {TOKEN}",
+                        "Content-Type": "application/json",
+                    },
+                )
+                return status, json.loads(body)
+
+            self.assertEqual(connect("repo-a@latitude"), (200, {"name": "1", "label": "repo-a@latitude"}))
+            self.assertEqual(connect("repo-c@latitude"), (200, {"name": "2", "label": "repo-c@latitude"}))
+            self.assertEqual(connect("repo-d@latitude"), (409, {"error": "no free name"}))
+            status, body, _location = running.request(
+                "POST",
+                "/release",
+                json.dumps({"name": "1"}).encode("utf-8"),
+                {
+                    "Authorization": f"Bearer {TOKEN}",
+                    "Content-Type": "application/json",
+                },
+            )
+            self.assertEqual((status, json.loads(body)), (200, {"ok": True}))
+            status, body, _location = running.request(
+                "POST",
+                "/release",
+                json.dumps({"name": "1"}).encode("utf-8"),
+                {
+                    "Authorization": f"Bearer {TOKEN}",
+                    "Content-Type": "application/json",
+                },
+            )
+            self.assertEqual((status, json.loads(body)), (400, {"error": "name is not connected"}))
+            self.assertEqual(connect("repo-d@latitude"), (200, {"name": "1", "label": "repo-d@latitude"}))
+
+    def test_a_command_goes_to_the_name_it_is_for(self):
+        with tempfile.TemporaryDirectory() as directory:
+            running = Running(Path(directory) / "channel.jsonl", slots=2)
+            self.addCleanup(running.close)
+            for label in ("repo-a@latitude", "repo-c@latitude"):
+                running.request(
+                    "POST",
+                    "/connect",
+                    json.dumps({"label": label}).encode("utf-8"),
+                    {
+                        "Authorization": f"Bearer {TOKEN}",
+                        "Content-Type": "application/json",
+                    },
+                )
+            for text, to in (("for c", "2"), ("for a", "1"), ("for anyone", "")):
+                status, body, _location = running.request(
+                    "POST",
+                    "/",
+                    json.dumps({"text": text, "to": to}).encode("utf-8"),
+                    {
+                        "Authorization": f"Bearer {TOKEN}",
+                        "Content-Type": "application/json",
+                    },
+                )
+                self.assertEqual(status, 200)
+            form = urllib.parse.urlencode(
+                {"token": TOKEN, "text": "form for c", "to": "2"}
+            ).encode("utf-8")
+            status, _payload, location = running.request(
+                "POST", "/", form, {"Content-Type": "application/x-www-form-urlencoded"}
+            )
+            self.assertEqual((status, location), (303, "/?sent=1"))
+            one = ChannelClient(f"http://127.0.0.1:{running.port}", TOKEN, name="1")
+            two = ChannelClient(f"http://127.0.0.1:{running.port}", TOKEN, name="2")
+            self.assertEqual(one.take(0), "for a")
+            self.assertEqual(one.take(0), "for anyone")
+            self.assertIsNone(one.take(0))
+            self.assertEqual(two.take(0), "for c")
+            self.assertEqual(two.take(0), "form for c")
+            self.assertIsNone(two.take(0))
+            status, body, _location = running.request(
+                "GET",
+                "/presence",
+                headers={"Authorization": f"Bearer {TOKEN}"},
+            )
+            self.assertEqual(
+                [(item["name"], item["state"], item["queued"]) for item in json.loads(body)["clients"]],
+                [("1", "idle", 0), ("2", "idle", 0)],
+            )
 
     def _presence(self):
         return self.running.request(
@@ -377,6 +541,49 @@ class ClientTests(unittest.TestCase):
         with self.assertRaises(ChannelError) as raised:
             client.take(0)
         self.assertEqual(str(raised.exception), "the channel server did not answer")
+
+    def test_connect_takes_a_name_and_release_gives_it_back(self):
+        with tempfile.TemporaryDirectory() as directory:
+            running = Running(Path(directory) / "channel.jsonl", slots=1)
+            self.addCleanup(running.close)
+            stderr = io.StringIO()
+            with mock.patch("sys.stderr", stderr):
+                client = make_channel(
+                    f"http://127.0.0.1:{running.port}", TOKEN, "repo-a@latitude"
+                )
+            self.assertIsNotNone(client)
+            self.assertEqual(client.name, "1")
+            self.assertEqual(stderr.getvalue(), "channel name: 1\n")
+            status, body, _location = running.request(
+                "GET", "/presence", headers={"Authorization": f"Bearer {TOKEN}"}
+            )
+            self.assertEqual(
+                json.loads(body)["clients"],
+                [{"name": "1", "label": "repo-a@latitude", "state": "idle", "queued": 0}],
+            )
+            client.release()
+            status, body, _location = running.request(
+                "GET", "/presence", headers={"Authorization": f"Bearer {TOKEN}"}
+            )
+            self.assertEqual(json.loads(body)["clients"], [])
+
+    def test_a_full_pool_leaves_the_run_without_a_channel(self):
+        with tempfile.TemporaryDirectory() as directory:
+            running = Running(Path(directory) / "channel.jsonl", slots=1)
+            self.addCleanup(running.close)
+            stderr = io.StringIO()
+            with mock.patch("sys.stderr", stderr):
+                first = make_channel(
+                    f"http://127.0.0.1:{running.port}", TOKEN, "repo-a@latitude"
+                )
+                second = make_channel(
+                    f"http://127.0.0.1:{running.port}", TOKEN, "repo-c@latitude"
+                )
+            self.assertIsNotNone(first)
+            self.assertIsNone(second)
+            self.assertEqual(
+                stderr.getvalue(), "channel name: 1\nchannel failed: no free name\n"
+            )
 
     def test_read_prints_a_service_line_and_reports_a_failure_once(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -463,14 +670,14 @@ class CliTests(unittest.TestCase):
             self.assertIsNone(make_channel("ftp://example", TOKEN))
             self.assertIsNone(make_channel("http://user:secret@example", TOKEN))
             self.assertIsNone(make_channel("http://127.0.0.1:8765", "too short"))
-            client = make_channel("http://127.0.0.1:8765/", TOKEN)
-        self.assertIsNotNone(client)
-        self.assertEqual(client.url, "http://127.0.0.1:8765")
         self.assertEqual(
             stderr.getvalue(),
             "channel url must start with http:// or https://\n"
             "channel url must start with http:// or https://\n"
             "channel has no token\n",
+        )
+        self.assertEqual(
+            ChannelClient("http://127.0.0.1:8765/", TOKEN).url, "http://127.0.0.1:8765"
         )
 
     def test_the_settings_file_stores_a_long_token_and_ignores_a_short_one(self):
@@ -549,13 +756,43 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(published, [("user", "hi"), ("assistant", "Hello.")])
 
+    def test_interactive_gives_the_name_back_when_the_session_ends(self):
+        class FakeAgent:
+            def __init__(self):
+                self.toolbox = SimpleNamespace(close_jobs=lambda: None, skills={})
+
+            def ask(self, text: str) -> None:
+                return
+
+        lines = iter(["/exit"])
+        released: list[str] = []
+
+        class FakeChannel:
+            def read(self, prompt: str) -> str:
+                return next(lines)
+
+            def release(self) -> None:
+                released.append("release")
+
+        with mock.patch("sys.stdout", io.StringIO()):
+            code = _interactive(
+                FakeAgent(),
+                SimpleNamespace(reset=lambda: None),
+                None,
+                FakeChannel(),
+            )
+        self.assertEqual(code, 0)
+        self.assertEqual(released, ["release"])
+
     def test_the_service_refuses_a_bad_token_and_announces_the_port(self):
         stderr = io.StringIO()
         with mock.patch("sys.stderr", stderr), mock.patch.dict(os.environ, {"FOO_AI_CHANNEL_TOKEN": ""}):
             self.assertEqual(main(["--token", "short"]), 1)
             self.assertEqual(main(["--port", "70000", "--token", TOKEN]), 1)
+            self.assertEqual(main(["--slots", "0", "--token", TOKEN]), 1)
         self.assertIn("channel token must be at least 16 characters with no spaces\n", stderr.getvalue())
         self.assertIn("port 70000 is outside 0..65535\n", stderr.getvalue())
+        self.assertIn("slots must be a positive integer\n", stderr.getvalue())
 
         with tempfile.TemporaryDirectory() as directory:
             stdout = io.StringIO()
