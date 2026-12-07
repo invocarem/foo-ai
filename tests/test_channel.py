@@ -25,6 +25,7 @@ from foo_ai.channel import (
     Clients,
     CommandQueue,
     TranscriptSink,
+    channel_id,
     main,
     make_channel,
     open_server,
@@ -87,21 +88,21 @@ class ClientsTests(unittest.TestCase):
         now = [0.0]
         clients = Clients(now=lambda: now[0])
         self.assertEqual(clients.state("1"), "offline")
-        clients.note("1", "idle", 6)
+        clients.note("1", "a", "idle", 6)
         self.assertEqual(clients.state("1"), "idle")
         now[0] = 6
         self.assertEqual(clients.state("1"), "offline")
-        clients.note("1", "busy", 6)
+        clients.note("1", "a", "busy", 6)
         now[0] = 11.9
         self.assertEqual(clients.state("1"), "busy")
-        clients.note("1", "idle", 6)
+        clients.note("1", "a", "idle", 6)
         self.assertEqual(clients.state("1"), "idle")
 
     def test_a_name_is_handed_out_once_and_comes_back_on_release(self):
         clients = Clients(slots=2)
-        self.assertEqual(clients.connect("repo-a@latitude", 30), "1")
-        self.assertEqual(clients.connect("repo-c@latitude", 30), "2")
-        self.assertIsNone(clients.connect("repo-d@latitude", 30))
+        self.assertEqual(clients.connect("a", "repo-a@latitude", 30), "1")
+        self.assertEqual(clients.connect("b", "repo-c@latitude", 30), "2")
+        self.assertIsNone(clients.connect("c", "repo-d@latitude", 30))
         self.assertEqual(
             clients.report(),
             [
@@ -109,31 +110,64 @@ class ClientsTests(unittest.TestCase):
                 {"name": "2", "label": "repo-c@latitude", "state": "idle"},
             ],
         )
-        self.assertTrue(clients.release("1"))
-        self.assertFalse(clients.release("1"))
-        self.assertEqual(clients.connect("repo-d@latitude", 30), "1")
+        self.assertTrue(clients.release("1", "a"))
+        self.assertFalse(clients.release("1", "a"))
+        self.assertEqual(clients.connect("c", "repo-d@latitude", 30), "1")
 
     def test_a_name_that_stops_answering_is_free_again(self):
         now = [0.0]
         clients = Clients(slots=1, now=lambda: now[0])
-        self.assertEqual(clients.connect("repo-a@latitude", 6), "1")
-        self.assertIsNone(clients.connect("repo-c@latitude", 6))
+        self.assertEqual(clients.connect("a", "repo-a@latitude", 6), "1")
+        self.assertIsNone(clients.connect("b", "repo-c@latitude", 6))
         now[0] = 6
         self.assertEqual(clients.report(), [])
-        self.assertEqual(clients.connect("repo-c@latitude", 6), "1")
+        self.assertEqual(clients.connect("b", "repo-c@latitude", 6), "1")
 
     def test_the_anonymous_name_never_takes_a_slot(self):
         clients = Clients(slots=1)
-        self.assertEqual(clients.connect("repo-a@latitude", 30), "1")
-        clients.note("", "busy", 6)
+        self.assertEqual(clients.connect("a", "repo-a@latitude", 30), "1")
+        clients.note("", "", "busy", 6)
         self.assertEqual(clients.state(""), "busy")
         self.assertEqual([entry["name"] for entry in clients.report()], ["1", ""])
 
     def test_a_waiting_name_is_reported_as_waiting(self):
         clients = Clients(slots=1)
-        clients.note("1", "waiting", 6)
+        clients.note("1", "a", "waiting", 6)
         self.assertEqual(clients.state("1"), "waiting")
         self.assertEqual(clients.report()[0]["state"], "waiting")
+
+    def test_another_client_cannot_use_a_held_name(self):
+        clients = Clients(slots=2)
+        self.assertEqual(clients.connect("a", "repo-a@latitude", 30), "1")
+        self.assertEqual(clients.owner("1"), "a")
+        self.assertFalse(clients.note("1", "b", "busy", 6))
+        self.assertFalse(clients.release("1", "b"))
+        self.assertEqual(clients.owner("1"), "a")
+        self.assertTrue(clients.note("1", "a", "waiting", 6, "repo-a@latitude"))
+        self.assertEqual(clients.state("1"), "waiting")
+
+    def test_a_number_belongs_to_one_workspace_in_the_map(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "channel-names.json"
+            clients = Clients(slots=1, names=path)
+            self.assertEqual(clients.connect("a", "repo-a@latitude", 30), "1")
+            self.assertTrue(clients.release("1", "a"))
+            self.assertEqual(clients.connect("b", "repo-c@latitude", 30), "1")
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {"b": "1"})
+
+    def test_the_remembered_name_comes_back_after_a_restart(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "channel-names.json"
+            first = Clients(slots=2, names=path)
+            self.assertEqual(first.connect("a", "repo-a@latitude", 30), "1")
+            self.assertEqual(first.connect("b", "repo-c@latitude", 30), "2")
+            again = Clients(slots=2, names=path)
+            self.assertEqual(again.connect("a", "repo-a@latitude", 30), "1")
+            self.assertEqual(again.connect("b", "repo-c@latitude", 30), "2")
+            self.assertEqual(again.connect("c", "repo-d@latitude", 30), None)
+            self.assertTrue(path.is_file())
+            if os.name != "nt":
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
 
 class QueueTests(unittest.TestCase):
@@ -431,11 +465,11 @@ class ServiceTests(unittest.TestCase):
             running = Running(Path(directory) / "channel.jsonl", slots=2)
             self.addCleanup(running.close)
 
-            def connect(label: str):
+            def connect(client_id: str, label: str):
                 status, body, _location = running.request(
                     "POST",
                     "/connect",
-                    json.dumps({"label": label}).encode("utf-8"),
+                    json.dumps({"id": client_id, "label": label}).encode("utf-8"),
                     {
                         "Authorization": f"Bearer {TOKEN}",
                         "Content-Type": "application/json",
@@ -443,13 +477,13 @@ class ServiceTests(unittest.TestCase):
                 )
                 return status, json.loads(body)
 
-            self.assertEqual(connect("repo-a@latitude"), (200, {"name": "1", "label": "repo-a@latitude"}))
-            self.assertEqual(connect("repo-c@latitude"), (200, {"name": "2", "label": "repo-c@latitude"}))
-            self.assertEqual(connect("repo-d@latitude"), (409, {"error": "no free name"}))
+            self.assertEqual(connect("a", "repo-a@latitude"), (200, {"name": "1", "label": "repo-a@latitude"}))
+            self.assertEqual(connect("b", "repo-c@latitude"), (200, {"name": "2", "label": "repo-c@latitude"}))
+            self.assertEqual(connect("c", "repo-d@latitude"), (409, {"error": "no free name"}))
             status, body, _location = running.request(
                 "POST",
                 "/release",
-                json.dumps({"name": "1"}).encode("utf-8"),
+                json.dumps({"name": "1", "id": "a"}).encode("utf-8"),
                 {
                     "Authorization": f"Bearer {TOKEN}",
                     "Content-Type": "application/json",
@@ -459,24 +493,71 @@ class ServiceTests(unittest.TestCase):
             status, body, _location = running.request(
                 "POST",
                 "/release",
-                json.dumps({"name": "1"}).encode("utf-8"),
+                json.dumps({"name": "1", "id": "a"}).encode("utf-8"),
                 {
                     "Authorization": f"Bearer {TOKEN}",
                     "Content-Type": "application/json",
                 },
             )
             self.assertEqual((status, json.loads(body)), (400, {"error": "name is not connected"}))
-            self.assertEqual(connect("repo-d@latitude"), (200, {"name": "1", "label": "repo-d@latitude"}))
+            self.assertEqual(connect("c", "repo-d@latitude"), (200, {"name": "1", "label": "repo-d@latitude"}))
+
+    def test_a_name_belongs_to_the_client_that_took_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            running = Running(Path(directory) / "channel.jsonl", slots=2)
+            self.addCleanup(running.close)
+            for client_id, label in (("a", "repo-a@latitude"), ("b", "repo-c@latitude")):
+                running.request(
+                    "POST",
+                    "/connect",
+                    json.dumps({"id": client_id, "label": label}).encode("utf-8"),
+                    {
+                        "Authorization": f"Bearer {TOKEN}",
+                        "Content-Type": "application/json",
+                    },
+                )
+            status, body, _location = running.request(
+                "GET",
+                "/next?wait=0&name=1&id=b",
+                headers={"Authorization": f"Bearer {TOKEN}"},
+            )
+            self.assertEqual((status, json.loads(body)), (409, {"error": "name is held by another client"}))
+            status, body, _location = running.request(
+                "POST",
+                "/presence",
+                json.dumps({"state": "busy", "name": "1", "id": "b"}).encode("utf-8"),
+                {
+                    "Authorization": f"Bearer {TOKEN}",
+                    "Content-Type": "application/json",
+                },
+            )
+            self.assertEqual((status, json.loads(body)), (409, {"error": "name is held by another client"}))
+            status, body, _location = running.request(
+                "POST",
+                "/release",
+                json.dumps({"name": "1", "id": "b"}).encode("utf-8"),
+                {
+                    "Authorization": f"Bearer {TOKEN}",
+                    "Content-Type": "application/json",
+                },
+            )
+            self.assertEqual((status, json.loads(body)), (409, {"error": "name is held by another client"}))
+            status, body, _location = running.request(
+                "GET",
+                "/next?wait=0&name=1&id=a",
+                headers={"Authorization": f"Bearer {TOKEN}"},
+            )
+            self.assertEqual(status, 204)
 
     def test_a_command_goes_to_the_name_it_is_for(self):
         with tempfile.TemporaryDirectory() as directory:
             running = Running(Path(directory) / "channel.jsonl", slots=2)
             self.addCleanup(running.close)
-            for label in ("repo-a@latitude", "repo-c@latitude"):
+            for client_id, label in (("a", "repo-a@latitude"), ("b", "repo-c@latitude")):
                 running.request(
                     "POST",
                     "/connect",
-                    json.dumps({"label": label}).encode("utf-8"),
+                    json.dumps({"id": client_id, "label": label}).encode("utf-8"),
                     {
                         "Authorization": f"Bearer {TOKEN}",
                         "Content-Type": "application/json",
@@ -500,8 +581,8 @@ class ServiceTests(unittest.TestCase):
                 "POST", "/", form, {"Content-Type": "application/x-www-form-urlencoded"}
             )
             self.assertEqual((status, location), (303, "/?sent=1"))
-            one = ChannelClient(f"http://127.0.0.1:{running.port}", TOKEN, name="1")
-            two = ChannelClient(f"http://127.0.0.1:{running.port}", TOKEN, name="2")
+            one = ChannelClient(f"http://127.0.0.1:{running.port}", TOKEN, name="1", client_id="a")
+            two = ChannelClient(f"http://127.0.0.1:{running.port}", TOKEN, name="2", client_id="b")
             self.assertEqual(one.take(0), "for a")
             self.assertEqual(one.take(0), "for anyone")
             self.assertIsNone(one.take(0))
@@ -614,6 +695,40 @@ class ClientTests(unittest.TestCase):
                 "GET", "/presence", headers={"Authorization": f"Bearer {TOKEN}"}
             )
             self.assertEqual(json.loads(body)["clients"], [])
+
+    def test_a_workspace_keeps_its_client_id(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            first = channel_id(workspace)
+            self.assertEqual(len(first), 32)
+            self.assertEqual(channel_id(workspace), first)
+            path = workspace / ".foo-ai" / "channel-id"
+            self.assertTrue(path.is_file())
+            if os.name != "nt":
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertNotEqual(channel_id(None), channel_id(None))
+
+    def test_a_taken_name_asks_for_a_name_again(self):
+        with tempfile.TemporaryDirectory() as directory:
+            running = Running(Path(directory) / "channel.jsonl", slots=2)
+            self.addCleanup(running.close)
+            holder = ChannelClient(
+                f"http://127.0.0.1:{running.port}", TOKEN, label="repo-a@latitude", client_id="a"
+            )
+            self.assertEqual(holder.connect(), "1")
+            other = ChannelClient(
+                f"http://127.0.0.1:{running.port}", TOKEN, label="repo-c@latitude", client_id="b"
+            )
+            self.assertEqual(other.connect(), "2")
+            client = ChannelClient(
+                f"http://127.0.0.1:{running.port}", TOKEN, name="1", client_id="b"
+            )
+            client.connected = True
+            stderr = io.StringIO()
+            with mock.patch("sys.stderr", stderr):
+                self.assertIsNone(client.take(0))
+            self.assertEqual(client.name, "2")
+            self.assertEqual(stderr.getvalue(), "channel name: 2\n")
 
     def test_a_full_pool_leaves_the_run_without_a_channel(self):
         with tempfile.TemporaryDirectory() as directory:

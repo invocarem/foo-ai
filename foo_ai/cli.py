@@ -230,6 +230,7 @@ def _run(args, workspace: Path) -> int:
             args.channel,
             _channel_token(args, channel_settings),
             _channel_label(workspace),
+            workspace,
         )
     pool = McpPool(config.mcp_servers)
     agent = None

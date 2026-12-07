@@ -18,9 +18,12 @@ and exits when the answer prints.
 
 One service can hold several console programs, one per repository or one per
 computer. Each takes a name from the service's pool when it starts, and the
-page lists those names and sends a command to the one you pick. A name is not
-handed out again until the program that holds it gives it back, or stops
-answering for 6 seconds. A service started with `--slots 5` holds five.
+page lists those names and sends a command to the one you pick. A client id,
+kept in `.foo-ai/channel-id` under the workspace, owns the name: the same
+workspace gets the same name back after a restart, and no other client can
+answer to it. A name is not handed out again until the program that holds it
+gives it back, or stops answering for 6 seconds. A service started with
+`--slots 5` holds five.
 
 This is the same shape as a home sync service: one process, a URL, a port, and
 a bearer token. A quick tunnel can publish the URL for the phone:
@@ -172,6 +175,11 @@ ignored and left out of the next write. `to` names the console program the line
 is for; a line with no `to`, or an empty one, is for whichever program asks
 first.
 
+Beside the queue, `channel-names.json` keeps the id-to-name map: one object,
+`{"<client id>": "<name>"}`, written the same private, atomic way. It holds the
+newest 200 ids, and a line that is not a string name from `1` to the slot count
+is ignored. A service restart reads it, so each workspace gets its name back.
+
 The page does not show this queue. It shows the transcript below. A line stays
 until a `GET /next` for its name, or for no name, takes it.
 The take removes the line before the response is finished. Two programs with
@@ -271,24 +279,31 @@ The JSON success is `Content-Type: application/json`. The form success carries
 sentence in a paragraph, and the command field refilled. The token is not
 written into the page.
 
-`POST /connect` takes a name. The body is JSON, `{"label": "repo-a@latitude"}`,
-and the bearer token is required. The label is optional, is cut to 64
-characters, and is only what the page shows. Success is `200` and
-`{"name": "1", "label": "repo-a@latitude"}`: the lowest free name from `1` to
-the slot count, held for 30 seconds or until the program's first poll or
-presence post takes over the 6-second lease. When every name is held the answer
-is `409` and `{"error": "no free name"}`.
+`POST /connect` takes a name. The body is JSON,
+`{"id": "<client id>", "label": "repo-a@latitude"}`, and the bearer token is
+required. `id` is required, 1 to 64 characters with no whitespace, and it is
+what owns the name; `label` is optional, is cut to 64 characters, and is only
+what the page shows. Success is `200` and
+`{"name": "1", "label": "repo-a@latitude"}`: the name this id had before when
+that name is free, and otherwise the lowest free name from `1` to the slot
+count, held for 30 seconds or until the program's first poll or presence post
+takes over the 6-second lease. When every name is held the answer is `409` and
+`{"error": "no free name"}`.
 
-`POST /release` gives a name back. The body is JSON, `{"name": "1"}`, and the
-bearer token is required. Success is `200` and `{"ok": true}`. A name that is
-not held answers `400` and `{"error": "name is not connected"}`.
+`POST /release` gives a name back. The body is JSON,
+`{"name": "1", "id": "<client id>"}`, and the bearer token is required. Success
+is `200` and `{"ok": true}`. A name that is not held answers `400` and
+`{"error": "name is not connected"}`, and a name another client holds answers
+`409` and `{"error": "name is held by another client"}`.
 
 `GET /next` is the console program. It requires the bearer token. `wait` is
 the number of seconds to hold an empty queue. A missing `wait` is 25. `wait`
 must be an integer from 0 to 25. `name` is the client name; without it the call
 speaks for the anonymous client and takes only the lines addressed to nobody.
-`label` is optional and replaces the label the service holds for that name. A
-name that is neither empty nor a slot of this service answers `400` and
+`id` is the client id, and a named call needs it. A name another client holds
+answers `409` and `{"error": "name is held by another client"}`. `label` is
+optional and replaces the label the service holds for that name. A name that is
+neither empty nor a slot of this service answers `400` and
 `{"error": "name must be a slot"}`.
 
 | Queue | Answer |
@@ -328,14 +343,16 @@ it in the last 6 seconds. `GET /next` counts as `idle` for its `wait` plus those
 takes a command does not by itself mean the program is working.
 
 `POST /presence` sets a state. The body is JSON,
-`{"state": "busy", "name": "1"}`, `{"state": "idle", "name": "1"}`, or
-`{"state": "waiting", "name": "1"}`, and the bearer token is required. `name` is
-optional, and a body without one speaks for the anonymous client. `label` is
-optional and replaces the label `POST /connect` gave, so a program's heartbeat
-restores the name the page shows after the service restarts. Success is `200`
-and `{"ok": true}`. The state lasts 6 seconds from that post, or until a later
-poll or post replaces it. A name that is neither empty nor a slot of this
-service answers `400` and `{"error": "name must be a slot"}`.
+`{"state": "busy", "name": "1", "id": "<client id>"}`, `{"state": "idle", ...}`,
+or `{"state": "waiting", ...}`, and the bearer token is required. `name` is
+optional, and a body without one speaks for the anonymous client; a named body
+needs the `id` that owns the name, and a name another client holds answers `409`
+and `{"error": "name is held by another client"}`. `label` is optional and
+replaces the label `POST /connect` gave, so a program's heartbeat restores the
+name the page shows after the service restarts. Success is `200` and
+`{"ok": true}`. The state lasts 6 seconds from that post, or until a later poll
+or post replaces it. A name that is neither empty nor a slot of this service
+answers `400` and `{"error": "name must be a slot"}`.
 
 Any other path answers `404` and `{"error": "not found"}`.
 
@@ -355,6 +372,9 @@ Any other path answers `404` and `{"error": "not found"}`.
 | `wait` that is not an integer from 0 to 25 | 400 | `{"error": "wait must be an integer from 0 to 25"}` |
 | `name` that is neither empty nor a slot | 400 | `{"error": "name must be a slot"}` |
 | `name` that is not a string | 400 | `{"error": "name must be a string"}` |
+| `id` that is not a string | 400 | `{"error": "id must be a string"}` |
+| `id` that is empty, longer than 64 characters, or holds whitespace | 400 | `{"error": "id must be 1 to 64 characters with no spaces"}` |
+| A name another client holds | 409 | `{"error": "name is held by another client"}` |
 | `label` that is not a string | 400 | `{"error": "label must be a string"}` |
 | `POST /connect` with every name held | 409 | `{"error": "no free name"}` |
 | `POST /release` of a name that is not held | 400 | `{"error": "name is not connected"}` |
@@ -386,11 +406,13 @@ quick-tunnel name changes and the token does not. The desktop page does not
 read or write `[channel]`.
 
 The name always comes from the service: a slot from `1` to the slot count,
-handed out by `POST /connect`. The program sends the workspace folder and this
-computer as its label, and prints `channel name: 1` on standard error; that name
-is then on every poll, presence post, and transcript entry. A service with every
-slot held prints `channel failed: no free name` and the run continues with the
-channel off.
+handed out by `POST /connect`. The program sends the id it keeps in
+`.foo-ai/channel-id`, made on the first run, and the workspace folder and this
+computer as its label, then prints `channel name: 1` on standard error; that
+name is then on every poll, presence post, and transcript entry. A name another
+client holds answers `409`, and the program asks for a name again, prints the
+new one, and retries. A service with every slot held prints
+`channel failed: no free name` and the run continues with the channel off.
 
 A URL that fails the check prints `channel url must start with http:// or https://`
 on standard error, and the run continues with the channel off. A run with no
