@@ -90,32 +90,30 @@ Docker forwards a published port to the container's other interface, so a
 process bound to container loopback never accepts the connection.
 `scripts/channel-token.sh` prints the token from `[channel] token` in
 `cli.local.toml`, so that file stays the one place the token is written.
+`scripts/run-channel-container.sh` builds the image, replaces the container, and
+prints its first log lines:
 
 ```sh
-docker build -t foo-ai-channel -f services/channel/Dockerfile .
-docker rm -f foo-ai-channel
-docker run -d --restart unless-stopped \
-  --name foo-ai-channel \
-  -p 0.0.0.0:8832:8832 \
-  -v "$HOME/.config/foo-ai:/data" \
-  -e FOO_AI_CONFIG_DIR=/data \
-  -e FOO_AI_CHANNEL_TOKEN="$(scripts/channel-token.sh)" \
-  --user "$(id -u):$(id -g)" \
-  foo-ai-channel \
-  python -m foo_ai.channel --host 0.0.0.0 --port 8832 --slots 5
-docker logs foo-ai-channel
+scripts/run-channel-container.sh
 ```
+
+| Variable | Default | Role |
+| --- | --- | --- |
+| `CHANNEL_SLOTS` | `5` | how many names the service hands out |
+| `CHANNEL_PORT` | `8832` | the port inside the container and on the host |
+| `CHANNEL_PUBLISH` | `0.0.0.0` | the host address the port is published on |
+| `CHANNEL_CONFIG_DIR` | `$HOME/.config/foo-ai` | mounted at `/data`, holding the queue and transcript |
+| `CHANNEL_IMAGE` | `foo-ai-channel` | image tag |
+| `CHANNEL_CONTAINER` | `foo-ai-channel` | container name |
 
 `0.0.0.0:8832` publishes the port on every interface, so another machine on the
 LAN reaches `http://<this computer>:8832` too, where the token is the only gate;
-the service prints that warning in `docker logs`. `--user` keeps
-`channel.jsonl` and its transcript owned by you rather than root, in the mounted
-`$HOME/.config/foo-ai`. The token is an environment variable, so
-`docker inspect foo-ai-channel` shows it to anyone in the `docker` group, as
-`LECTIO_SYNC_TOKEN` is shown for `lectio-sync`. `docker rm -f` removes a
-previous container of the same name and leaves the queue file in place. The
-trailing command replaces the image's own `CMD`, so this service hands out five
-names; drop `--slots 5` for one.
+the service prints that warning in `docker logs`. `CHANNEL_PUBLISH=100.81.36.38`
+publishes on the tailnet address alone, which keeps the LAN out, and the host
+port is then not on loopback, so the tunnel's `ExecStart` has to name that same
+address. The token is an environment variable, so `docker inspect foo-ai-channel`
+shows it to anyone in the `docker` group, as `LECTIO_SYNC_TOKEN` is shown for
+`lectio-sync`. Replacing the container leaves the queue file in place.
 
 ### Quick tunnel
 
@@ -230,10 +228,12 @@ transcript region. A user line is marked `You`, an assistant line is marked
 Shift+Enter inserts a newline. The token is not written into the page.
 
 The select lists the names `GET /presence` reports, as `2 · repo-c@latitude`,
-then an `any client` entry whose value is empty. The selected name is kept in
-the page and sent as `to`; changing it clears the transcript region and asks for
-the entries again. A name the service stops reporting drops out, and the page
-falls back to the first name it still has, or to `any client`.
+then an `any client` entry whose value is empty. A name in `waiting` is marked
+`2 · repo-c@latitude · needs you`, so a blocked program is visible before you
+open the menu. The selected name is kept in the page and sent as `to`; changing
+it clears the transcript region and asks for the entries again. A name the
+service stops reporting drops out, and the page falls back to the first name it
+still has, or to `any client`.
 
 The status line, `id="status"`, says what the selected name is doing:
 
@@ -242,6 +242,7 @@ The status line, `id="status"`, says what the selected name is doing:
 | Not listed | `Foo is not connected.` |
 | `idle`, nothing queued | `Foo is waiting.` |
 | `busy`, nothing queued | `Foo is working.` |
+| `waiting`, nothing queued | `Foo needs you.` |
 | Any state, one command queued | The same sentence, then `1 command is on the server.` |
 | Any state, more than one queued | The same sentence, then `N commands are on the server.` |
 
@@ -285,7 +286,8 @@ not held answers `400` and `{"error": "name is not connected"}`.
 `GET /next` is the console program. It requires the bearer token. `wait` is
 the number of seconds to hold an empty queue. A missing `wait` is 25. `wait`
 must be an integer from 0 to 25. `name` is the client name; without it the call
-speaks for the anonymous client and takes only the lines addressed to nobody. A
+speaks for the anonymous client and takes only the lines addressed to nobody.
+`label` is optional and replaces the label the service holds for that name. A
 name that is neither empty nor a slot of this service answers `400` and
 `{"error": "name must be a slot"}`.
 
@@ -317,21 +319,23 @@ required. The body is:
 ```
 
 `clients` lists the names with a live lease, slots first and in numeric order,
-then the anonymous name. `state` is `idle` or `busy`; a name with no live lease
-is not listed, and the page calls that `not connected`. `queued` on a client is
-how many commands that name would take, and the top-level `queued` is every
-command in the queue. A name drops out when the service has not heard from it in
-the last 6 seconds. `GET /next` counts as `idle` for its `wait` plus those
+then the anonymous name. `state` is `idle`, `busy`, or `waiting`; a name with no
+live lease is not listed, and the page calls that `not connected`. `queued` on a
+client is how many commands that name would take, and the top-level `queued` is
+every command in the queue. A name drops out when the service has not heard from
+it in the last 6 seconds. `GET /next` counts as `idle` for its `wait` plus those
 6 seconds, because the program is at the prompt for the whole poll. A poll that
 takes a command does not by itself mean the program is working.
 
 `POST /presence` sets a state. The body is JSON,
-`{"state": "busy", "name": "1"}` or `{"state": "idle", "name": "1"}`, and the
-bearer token is required. `name` is optional, and a body without one speaks for
-the anonymous client. Success is `200` and `{"ok": true}`. The state lasts
-6 seconds from that post, or until a later poll or post replaces it. A name that
-is neither empty nor a slot of this service answers `400` and
-`{"error": "name must be a slot"}`.
+`{"state": "busy", "name": "1"}`, `{"state": "idle", "name": "1"}`, or
+`{"state": "waiting", "name": "1"}`, and the bearer token is required. `name` is
+optional, and a body without one speaks for the anonymous client. `label` is
+optional and replaces the label `POST /connect` gave, so a program's heartbeat
+restores the name the page shows after the service restarts. Success is `200`
+and `{"ok": true}`. The state lasts 6 seconds from that post, or until a later
+poll or post replaces it. A name that is neither empty nor a slot of this
+service answers `400` and `{"error": "name must be a slot"}`.
 
 Any other path answers `404` and `{"error": "not found"}`.
 
@@ -344,7 +348,7 @@ Any other path answers `404` and `{"error": "not found"}`.
 | `to` that is not a string | 400 | `{"error": "to must be a string"}` |
 | `to` longer than 32 characters | 400 | `{"error": "to must be a slot"}` |
 | `role` that is not `user`, `assistant`, or `error` | 400 | `{"error": "role must be user, assistant, or error"}` |
-| `state` that is not `idle` or `busy` | 400 | `{"error": "state must be idle or busy"}` |
+| `state` that is not `idle`, `busy`, or `waiting` | 400 | `{"error": "state must be idle, busy, or waiting"}` |
 | A body that is not a JSON object or a form | 400 | `{"error": "expected a JSON object or a form"}` |
 | `since` that is not an integer from 0 up | 400 | `{"error": "since must be an integer from 0 up"}` |
 | A body larger than 65536 bytes | 400 | `{"error": "the body is too large"}` |
@@ -409,6 +413,12 @@ in the queue until the prompt returns. For that whole turn the program posts
 fails prints the same `channel failed:` line as a poll and does not fail the
 turn. When the prompt returns, the next `GET /next` replaces `busy` with
 `idle`.
+
+When the program is about to show an approval bar or an `ask` question, it posts
+`{"state": "waiting", "name": "1"}` instead, and its 2-second beat keeps posting
+`waiting`, so the page says `Foo needs you.` for that name while the turn is
+blocked. The answer returns the state to `busy`. A turn that waits for a typed
+line is not `waiting`; that is `idle`.
 
 When the session ends — `/exit`, end of file on a terminal, or Ctrl-C at the
 prompt — the program calls `POST /release` once, so the name is free at once. A

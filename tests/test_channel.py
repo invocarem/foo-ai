@@ -129,6 +129,12 @@ class ClientsTests(unittest.TestCase):
         self.assertEqual(clients.state(""), "busy")
         self.assertEqual([entry["name"] for entry in clients.report()], ["1", ""])
 
+    def test_a_waiting_name_is_reported_as_waiting(self):
+        clients = Clients(slots=1)
+        clients.note("1", "waiting", 6)
+        self.assertEqual(clients.state("1"), "waiting")
+        self.assertEqual(clients.report()[0]["state"], "waiting")
+
 
 class QueueTests(unittest.TestCase):
     def test_commands_survive_a_new_queue_and_a_bad_line_is_dropped(self):
@@ -194,6 +200,8 @@ class ServiceTests(unittest.TestCase):
         self.assertIn("/presence", page)
         self.assertIn("Foo is waiting.", page)
         self.assertIn("Foo is working.", page)
+        self.assertIn("Foo needs you.", page)
+        self.assertIn("needs you", page)
         self.assertIn("Foo is not connected.", page)
         self.assertNotIn('<p class="notice">Sent.</p>', page)
         status, body, _location = self.running.request("GET", "/?sent=1")
@@ -355,9 +363,10 @@ class ServiceTests(unittest.TestCase):
 
     def test_presence_rejects_a_bad_state_a_bad_name_and_a_bad_token(self):
         cases = [
-            ({"state": "gone"}, "state must be idle or busy"),
+            ({"state": "gone"}, "state must be idle, busy, or waiting"),
             ({"state": "busy", "name": "9"}, "name must be a slot"),
             ({"state": "busy", "name": 3}, "name must be a string"),
+            ({"state": "busy", "name": "1", "label": 3}, "label must be a string"),
         ]
         for payload, error in cases:
             with self.subTest(error=error):
@@ -377,6 +386,45 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(json.loads(body)["error"], "unauthorized")
         status, body, _location = self._presence()
         self.assertEqual(json.loads(body), {"clients": [], "queued": 0})
+
+    def test_presence_reports_a_name_waiting_on_the_user(self):
+        status, body, _location = self.running.request(
+            "POST",
+            "/presence",
+            json.dumps({"state": "waiting", "name": "1"}).encode("utf-8"),
+            {
+                "Authorization": f"Bearer {TOKEN}",
+                "Content-Type": "application/json",
+            },
+        )
+        self.assertEqual((status, json.loads(body)), (200, {"ok": True}))
+        status, body, _location = self._presence()
+        self.assertEqual(
+            json.loads(body),
+            {"clients": [{"name": "1", "label": "", "state": "waiting", "queued": 0}], "queued": 0},
+        )
+
+    def test_a_heartbeat_restores_the_label_after_a_restart(self):
+        status, body, _location = self.running.request(
+            "POST",
+            "/presence",
+            json.dumps({"state": "busy", "name": "1", "label": "repo-a@latitude"}).encode("utf-8"),
+            {
+                "Authorization": f"Bearer {TOKEN}",
+                "Content-Type": "application/json",
+            },
+        )
+        self.assertEqual(status, 200)
+        status, body, _location = self._presence()
+        self.assertEqual(json.loads(body)["clients"][0]["label"], "repo-a@latitude")
+        status, body, _location = self.running.request(
+            "GET",
+            "/next?wait=0&name=1&label=repo-b%40latitude",
+            headers={"Authorization": f"Bearer {TOKEN}"},
+        )
+        self.assertEqual(status, 204)
+        status, body, _location = self._presence()
+        self.assertEqual(json.loads(body)["clients"][0]["label"], "repo-b@latitude")
 
     def test_connect_hands_out_a_name_and_a_full_pool_is_refused(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -584,6 +632,25 @@ class ClientTests(unittest.TestCase):
             self.assertEqual(
                 stderr.getvalue(), "channel name: 1\nchannel failed: no free name\n"
             )
+
+    def test_mark_waiting_says_so_until_the_turn_moves_on(self):
+        client = ChannelClient("http://127.0.0.1:9", TOKEN, name="1")
+        client.presence_interval = 0.01
+        posted: list[str] = []
+        client._post_presence = posted.append
+        client.mark_waiting(True)
+        self.assertEqual(posted, [])
+        client.mark_busy(True)
+        client.mark_waiting(True)
+        self.assertEqual(posted, ["busy", "waiting"])
+        time.sleep(0.05)
+        self.assertEqual(posted[-1], "waiting")
+        client.mark_waiting(False)
+        self.assertEqual(posted[-1], "busy")
+        client.mark_busy(False)
+        count = len(posted)
+        time.sleep(0.05)
+        self.assertEqual(len(posted), count)
 
     def test_read_prints_a_service_line_and_reports_a_failure_once(self):
         with tempfile.TemporaryDirectory() as directory:

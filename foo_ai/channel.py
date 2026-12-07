@@ -40,7 +40,7 @@ MAX_NAME = 32
 PRESENCE_GRACE = 6.0
 CONNECT_GRACE = 30.0
 _ROLES = {"user", "assistant", "error"}
-_PRESENCE = {"idle", "busy"}
+_PRESENCE = {"idle", "busy", "waiting"}
 _LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 
 _PAGE = """\
@@ -120,6 +120,7 @@ _PAGE = """\
   }
   body.presence-idle #status::before { background: #2f8f4e; }
   body.presence-busy #status::before { background: #c48a12; }
+  body.presence-waiting #status::before { background: #8e44ad; }
   body.presence-offline #status::before { background: #b5483d; }
   #show-token, button[type="submit"] {
     font: inherit;
@@ -229,26 +230,35 @@ function showToken(open) {
 }
 function setStatus(text) { status.textContent = text; }
 function clearPresence() {
-  document.body.classList.remove("presence-idle", "presence-busy", "presence-offline");
+  document.body.classList.remove("presence-idle", "presence-busy", "presence-waiting", "presence-offline");
 }
 function optionText(client) {
-  if (!client.name) return "client (no name)";
-  return client.label ? client.name + " · " + client.label : "client " + client.name;
+  const base = !client.name
+    ? "client (no name)"
+    : client.label ? client.name + " · " + client.label : "client " + client.name;
+  return client.state === "waiting" ? base + " · needs you" : base;
 }
+let rendered = null;
 function renderTargets(list) {
+  const signature = list
+    .map((client) => client.name + "|" + client.label + "|" + client.state)
+    .join(",");
   const names = list.map((client) => client.name);
   const keep = names.includes(selected) ? selected : (names[0] || "");
-  targetInput.textContent = "";
-  for (const client of list) {
-    const option = document.createElement("option");
-    option.value = client.name;
-    option.textContent = optionText(client);
-    targetInput.append(option);
+  if (signature !== rendered) {
+    rendered = signature;
+    targetInput.textContent = "";
+    for (const client of list) {
+      const option = document.createElement("option");
+      option.value = client.name;
+      option.textContent = optionText(client);
+      targetInput.append(option);
+    }
+    const any = document.createElement("option");
+    any.value = "";
+    any.textContent = list.length ? "any client" : "no client is connected";
+    targetInput.append(any);
   }
-  const any = document.createElement("option");
-  any.value = "";
-  any.textContent = list.length ? "any client" : "no client is connected";
-  targetInput.append(any);
   targetInput.value = keep;
   if (keep !== selected) {
     selected = keep;
@@ -264,7 +274,9 @@ function setPresence(list) {
     return;
   }
   document.body.classList.add("presence-" + client.state);
-  let line = client.state === "busy" ? "Foo is working." : "Foo is waiting.";
+  let line = "Foo is waiting.";
+  if (client.state === "busy") line = "Foo is working.";
+  if (client.state === "waiting") line = "Foo needs you.";
   const queued = client.queued || 0;
   if (queued === 1) line += " 1 command is on the server.";
   else if (queued > 1) line += " " + queued + " commands are on the server.";
@@ -658,12 +670,14 @@ class Clients:
                     return name
             return None
 
-    def note(self, name: str, state: str, ttl: float) -> None:
-        """Record a state for ``name``, keeping the label it was given."""
+    def note(self, name: str, state: str, ttl: float, label: str | None = None) -> None:
+        """Record a state for ``name``, and a label when one is given."""
         if state not in _PRESENCE:
             return
         with self._lock:
             entry = self._held.setdefault(name, {"label": "", "state": state, "until": 0.0})
+            if label is not None:
+                entry["label"] = label
             entry["state"] = state
             entry["until"] = self._now() + ttl
 
@@ -771,7 +785,7 @@ class ChannelHandler(BaseHTTPRequestHandler):
         if name is None or not self._slot(name):
             self._json(400, {"error": "name must be a slot"})
             return
-        self.server.clients.note(name, "idle", wait + PRESENCE_GRACE)
+        self.server.clients.note(name, "idle", wait + PRESENCE_GRACE, _query_label(query))
         text = self.server.queue.pop(wait, name)
         if text is None:
             self.send_response(204)
@@ -840,14 +854,14 @@ class ChannelHandler(BaseHTTPRequestHandler):
         if _media_type(self.headers.get("Content-Type", "")) != "application/json":
             self._json(400, {"error": "expected a JSON object or a form"})
             return
-        state, name, error = _presence_json(body)
+        state, name, label, error = _presence_json(body)
         if error:
             self._json(400, {"error": error})
             return
         if not self._slot(name):
             self._json(400, {"error": "name must be a slot"})
             return
-        self.server.clients.note(name, state, PRESENCE_GRACE)
+        self.server.clients.note(name, state, PRESENCE_GRACE, label)
         self._json(200, {"ok": True})
 
     def _connect(self) -> None:
@@ -1055,21 +1069,33 @@ def _entry_json(body: bytes) -> tuple[str, str, str, str]:
     return role, command, name.strip()[:MAX_NAME], error
 
 
-def _presence_json(body: bytes) -> tuple[str, str, str]:
-    """The state, the name, and the error sentence."""
+def _presence_json(body: bytes) -> tuple[str, str, str | None, str]:
+    """The state, the name, the label, and the error sentence."""
     try:
         value = json.loads(body.decode("utf-8"))
     except (UnicodeError, json.JSONDecodeError):
-        return "", "", "expected a JSON object or a form"
+        return "", "", None, "expected a JSON object or a form"
     if not isinstance(value, dict):
-        return "", "", "expected a JSON object or a form"
+        return "", "", None, "expected a JSON object or a form"
     state = value.get("state")
     if state not in _PRESENCE:
-        return "", "", "state must be idle or busy"
+        return "", "", None, "state must be idle, busy, or waiting"
     name = _name_from(value.get("name"))
     if name is None:
-        return "", "", "name must be a string"
-    return state, name, ""
+        return "", "", None, "name must be a string"
+    label = _label_from(value.get("label"))
+    if label is False:
+        return "", "", None, "label must be a string"
+    return state, name, label, ""
+
+
+def _label_from(value) -> str | None | bool:
+    """The label in a body: ``None`` when absent, ``False`` when refused."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        return False
+    return value.strip()[:MAX_LABEL]
 
 
 def _label_json(body: bytes) -> tuple[str, str]:
@@ -1128,6 +1154,14 @@ def _to_text(value) -> tuple[str, str]:
     return to, ""
 
 
+def _query_label(query: dict[str, list[str]]) -> str | None:
+    """The label in a query, ``None`` when absent."""
+    raw = query.get("label")
+    if raw is None:
+        return None
+    return raw[0].strip()[:MAX_LABEL]
+
+
 def _command_text(text: str) -> tuple[str, str]:
     command = text.strip()
     if command == "":
@@ -1156,6 +1190,7 @@ class ChannelClient:
         self._held: str | None = None
         self._down = False
         self._busy = False
+        self._state = "busy"
         self._beater: threading.Thread | None = None
         self._stdin: queue.Queue[str | None] | None = None
 
@@ -1166,6 +1201,8 @@ class ChannelClient:
         query = f"wait={wait}"
         if self.name:
             query += "&name=" + urllib.parse.quote(self.name)
+            if self.label:
+                query += "&label=" + urllib.parse.quote(self.label)
         request = urllib.request.Request(
             f"{self.url}/next?{query}",
             method="GET",
@@ -1222,10 +1259,18 @@ class ChannelClient:
     def mark_busy(self, busy: bool) -> None:
         """Tell the service a turn is running. The page then says Foo is working."""
         self._busy = busy
+        self._state = "busy"
         if not busy:
             return
         self._ensure_beat()
         self._post_presence("busy")
+
+    def mark_waiting(self, waiting: bool) -> None:
+        """Tell the service a turn is blocked on the user, or back to working."""
+        if not self._busy:
+            return
+        self._state = "waiting" if waiting else "busy"
+        self._post_presence(self._state)
 
     def _ensure_beat(self) -> None:
         if self._beater is not None:
@@ -1239,12 +1284,14 @@ class ChannelClient:
         while True:
             time.sleep(self.presence_interval)
             if self._busy:
-                self._post_presence("busy")
+                self._post_presence(self._state)
 
     def _post_presence(self, state: str) -> None:
         payload = {"state": state}
         if self.name:
             payload["name"] = self.name
+            if self.label:
+                payload["label"] = self.label
         request = urllib.request.Request(
             f"{self.url}/presence",
             data=json.dumps(payload).encode("utf-8"),

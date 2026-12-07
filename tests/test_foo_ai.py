@@ -2650,6 +2650,40 @@ class CliNotifyTests(unittest.TestCase):
         self.assertEqual(answers, [{"id": "q1", "selected": ["a"]}])
         self.assertEqual(recorder.calls, [("question", ["Which one?"])])
 
+    def test_confirmer_marks_the_channel_waiting_around_the_prompt(self):
+        from types import SimpleNamespace
+
+        marks: list[bool] = []
+        channel = SimpleNamespace(mark_waiting=marks.append)
+        self.assertTrue(
+            Confirmer(True, self.Tty(""), io.StringIO(), channel=channel)("one")
+        )
+        self.assertEqual(marks, [])
+        confirm = Confirmer(False, self.Tty("y\n"), io.StringIO(), channel=channel)
+        self.assertTrue(confirm("two"))
+        self.assertEqual(marks, [True, False])
+
+    def test_asker_marks_the_channel_waiting_around_the_questions(self):
+        from types import SimpleNamespace
+        from foo_ai.cli import make_asker
+
+        marks: list[bool] = []
+        channel = SimpleNamespace(mark_waiting=marks.append)
+        questions = [
+            {
+                "id": "q1",
+                "header": "Library",
+                "question": "Which one?",
+                "options": [{"label": "a"}, {"label": "b"}],
+                "multiSelect": False,
+            }
+        ]
+        stdout = io.StringIO()
+        with mock.patch("sys.stdin", self.Tty("1\n")), mock.patch("sys.stdout", stdout):
+            answers = make_asker(None, channel)(questions)
+        self.assertEqual(answers, [{"id": "q1", "selected": ["a"]}])
+        self.assertEqual(marks, [True, False])
+
     def test_one_shot_notifies_ready_and_error(self):
         from foo_ai.cli import _one_shot
 

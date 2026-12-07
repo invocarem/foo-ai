@@ -250,7 +250,7 @@ def _run(args, workspace: Path) -> int:
         print(f"Foo AI · {config.provider.name} · {config.provider.model}", flush=True)
         for line in mcp_lines:
             print(line, flush=True)
-        confirmer = Confirmer(yes, notifier=notifier)
+        confirmer = Confirmer(yes, notifier=notifier, channel=channel)
         sink = CliSink(thinking, verbose)
         if channel is not None:
             sink = TranscriptSink(sink)
@@ -262,7 +262,7 @@ def _run(args, workspace: Path) -> int:
                 confirmer,
                 pool,
                 skills,
-                asker=make_asker(notifier),
+                asker=make_asker(notifier, channel),
                 decisions=session.decisions,
                 shell_dots=_write_shell_dots,
             ),
@@ -317,7 +317,7 @@ def make_notifier(
     return Notifier(topic)
 
 
-def make_asker(notifier: Notifier | None = None):
+def make_asker(notifier: Notifier | None = None, channel: ChannelClient | None = None):
     """The ask tool's reader. A pipe returns None so the model states an assumption."""
 
     def ask(questions: list[dict]) -> list[dict] | None:
@@ -325,7 +325,11 @@ def make_asker(notifier: Notifier | None = None):
             return None
         if notifier is not None:
             notifier.question(questions)
-        return prompt_questions(questions, sys.stdin, sys.stdout)
+        _mark_waiting(channel, True)
+        try:
+            return prompt_questions(questions, sys.stdin, sys.stdout)
+        finally:
+            _mark_waiting(channel, False)
 
     return ask
 
@@ -408,12 +412,20 @@ def _parse_choice(line: str, count: int, multi: bool) -> tuple[list[int], str | 
 class Confirmer:
     """Ask before a shell command; ``a`` approves the rest of the request."""
 
-    def __init__(self, yes: bool, stdin=None, stdout=None, notifier: Notifier | None = None):
+    def __init__(
+        self,
+        yes: bool,
+        stdin=None,
+        stdout=None,
+        notifier: Notifier | None = None,
+        channel: ChannelClient | None = None,
+    ):
         self.yes = yes
         self.auto = False
         self.stdin = sys.stdin if stdin is None else stdin
         self.stdout = sys.stdout if stdout is None else stdout
         self.notifier = notifier
+        self.channel = channel
 
     def reset(self) -> None:
         """Forget an ``a`` answer at the start of a new request."""
@@ -431,9 +443,13 @@ class Confirmer:
             return False
         if self.notifier is not None:
             self.notifier.approval(command)
-        out.write("\n[y/N/a] ")
-        out.flush()
-        answer = self.stdin.readline()
+        _mark_waiting(self.channel, True)
+        try:
+            out.write("\n[y/N/a] ")
+            out.flush()
+            answer = self.stdin.readline()
+        finally:
+            _mark_waiting(self.channel, False)
         if answer == "":
             out.write("\n")
             out.flush()
@@ -480,6 +496,13 @@ def _mark_busy(channel: ChannelClient | None, busy: bool) -> None:
     mark = None if channel is None else getattr(channel, "mark_busy", None)
     if mark is not None:
         mark(busy)
+
+
+def _mark_waiting(channel: ChannelClient | None, waiting: bool) -> None:
+    """The page says Foo needs you while an approval or a question holds the turn."""
+    mark = None if channel is None else getattr(channel, "mark_waiting", None)
+    if mark is not None:
+        mark(waiting)
 
 
 def _publish(channel: ChannelClient | None, role: str, text: str) -> None:
