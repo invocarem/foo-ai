@@ -899,6 +899,15 @@ class SettingsFileTests(unittest.TestCase):
             )
             self.assertTrue(load_page_settings(path)["thinking"])
 
+    def test_a_value_the_file_cannot_encode_is_refused_without_a_temp_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "foo-ai.toml"
+            with self.assertRaises(ConfigError) as caught:
+                save_notify_settings(path, enabled=True, topic=chr(0xD800) + "a" * 20)
+            self.assertIn("cannot write", str(caught.exception))
+            self.assertFalse(path.exists())
+            self.assertEqual(list(Path(folder).iterdir()), [])
+
     def test_a_broken_notification_table_does_not_stop_a_launch(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "foo-ai.toml"

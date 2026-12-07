@@ -485,6 +485,16 @@ settings file, and the page saves the url as `[channel] url`, so a launch with
 no flag joins the service it used last. A packaged window passes no flags, so
 the saved url is how it joins.
 
+The block's **token** field writes `[channel] token`, so a window that passes no
+flags can still be given the token: type it, press `Connect`, and the url and the
+token are both in the file, so the next launch joins with them. The field is
+write-only — the page never reads the value back, and `GET /api/state` says only
+whether the settings file holds one, as `token_set`. A blank field keeps the
+stored token. `clear the stored token` removes it and leaves the service, because
+that token is what joined it. A token shorter than 16 characters, or one with a
+space inside it, is refused before anything is joined or written; whitespace
+around a pasted token is trimmed.
+
 A joined page takes a name from the pool and posts its label, exactly as the
 console program does, so the phone's `To` menu lists it beside the terminal
 sessions. It polls only while the session is idle: a command that arrives
@@ -500,6 +510,10 @@ prompt; `/exit` leaves the channel and leaves the desktop running, because the
 page has no prompt to quit.
 
 `POST /api/channel` is the control: `{"url": "http://…"}` joins and saves the
-url, and `{"url": ""}` leaves and clears it. A refused url or a missing token
-answers `{"ok": false, "error": "…"}` and leaves the session as it was. See
-[Desktop page](gui.md#channel).
+url, and `{"url": ""}` leaves and clears it. A `token` in the body is the token
+field: it replaces the stored one when the join succeeds, and the clear box
+posts `""`. A refused url or a missing token answers `{"ok": false, "error":
+"…"}` and leaves the session as it was. `POST /api/channel/token` writes the
+token alone, keeping the url, which is what closing the sheet does when only
+that field changed. `{"token": ""}` clears it and leaves the service, because
+that token is what joined it. See [Desktop page](gui.md#channel).

@@ -533,7 +533,7 @@ def _write_settings(path: Path, data: dict) -> None:
         if os.name != "nt":
             os.chmod(handle.name, 0o600)
         os.replace(handle.name, path)
-    except OSError as exc:
+    except (OSError, UnicodeError) as exc:
         try:
             os.unlink(handle.name)
         except OSError:
@@ -723,8 +723,17 @@ def load_channel_settings(path: Path | None) -> dict[str, str]:
     return settings
 
 
-def save_channel_settings(path: Path, *, url: str) -> None:
-    """Write ``[channel] url``, keeping the token and every other key."""
+def save_channel_settings(
+    path: Path, *, url: str | None = None, token: str | None = None
+) -> None:
+    """Write ``[channel]``: the url and the token, each when one is given.
+
+    ``None`` keeps the key already in the file, and ``""`` clears it, the way
+    ``api_key`` behaves in ``write_provider_settings``. That is what lets the
+    page save one of the two without touching the other: joining a service
+    writes the url, and the token field writes the token. Every other key of
+    the table, and every other table, is left in place.
+    """
     try:
         present = path.is_file()
     except OSError as exc:
@@ -733,7 +742,10 @@ def save_channel_settings(path: Path, *, url: str) -> None:
     table = data.get("channel")
     if not isinstance(table, dict):
         table = {}
-    table["url"] = url
+    if url is not None:
+        table["url"] = url
+    if token is not None:
+        table["token"] = token
     data["channel"] = table
     _write_settings(path, data)
 

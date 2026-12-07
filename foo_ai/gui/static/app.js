@@ -47,6 +47,8 @@ const settingsThinkingParam = $('settings-thinking-param');
 const notifyEnabled = $('settings-notify-enabled');
 const notifyTopic = $('settings-notify-topic');
 const channelUrl = $('settings-channel-url');
+const channelToken = $('settings-channel-token');
+const channelTokenClear = $('settings-channel-token-clear');
 const channelState = $('settings-channel-state');
 
 const state = {
@@ -69,7 +71,7 @@ const state = {
   verbose: false,
   yes: false,
   notify: { enabled: false, topic: '' },
-  channel: { url: '', name: '', connected: false },
+  channel: { url: '', name: '', connected: false, token_set: false },
   confirmCommand: '',
   questions: [],
   lastEventAt: null,
@@ -1211,8 +1213,9 @@ function applyState(data) {
       url: data.channel.url || '',
       name: data.channel.name || '',
       connected: data.channel.connected === true,
+      token_set: data.channel.token_set === true,
     }
-    : { url: '', name: '', connected: false };
+    : { url: '', name: '', connected: false, token_set: false };
   state.status = data.status || 'idle';
   if (Array.isArray(data.todos)) renderTodos(data.todos);
   if (Array.isArray(data.background)) renderBackground(data.background);
@@ -1404,6 +1407,13 @@ function fillProviderForm() {
   notifyEnabled.checked = notify.enabled === true;
   notifyTopic.value = notify.topic || '';
   fillChannelForm();
+  /* The channel token is write-only, like the provider's key: the page never
+     reads it back, so the field starts blank and a blank one keeps the stored
+     token. Only the clear box removes it. */
+  const channel = state.channel || { url: '', name: '', connected: false, token_set: false };
+  channelToken.value = '';
+  channelTokenClear.checked = false;
+  channelToken.placeholder = channelTokenLabel(channel.token_set);
 }
 
 /* The channel block: the url to join, and the name the service handed out. */
@@ -1530,19 +1540,45 @@ async function saveNotifySettings() {
   return notify;
 }
 
-/* Join the service in the field, and remember the url for the next launch. */
+/* The token this action sends: absent when the field stays blank, so the
+   stored one is kept, and an empty string when the clear box is ticked. */
+function typedChannelToken() {
+  if (channelTokenClear.checked) return '';
+  const typed = channelToken.value.trim();
+  return typed === '' ? undefined : typed;
+}
+
+function channelTokenLabel(set) {
+  return set ? 'set · leave blank to keep it' : 'no token';
+}
+
+/* Join the service in the field, and remember the url and the token for the
+   next launch. A refused url or token leaves the file as it was. */
 async function connectChannel() {
   const url = channelUrl.value.trim();
   if (!url) {
     toast('Type the service url first.', 'bad');
     return;
   }
+  const body = { url };
+  const token = typedChannelToken();
+  if (token !== undefined) body.token = token;
   setBusy(true, 'joining the channel\u2026');
   try {
-    const saved = await postJson('/api/channel', { url });
+    const saved = await postJson('/api/channel', body);
     if (!saved.ok) throw new Error(saved.error || 'the channel was refused');
-    state.channel = { url: saved.url || url, name: saved.name || '', connected: true };
+    /* A join only succeeds with a token the service took, so the page holds one
+       now and the field is done: it starts blank again. */
+    state.channel = {
+      url: saved.url || url,
+      name: saved.name || '',
+      connected: true,
+      token_set: true,
+    };
     channelUrl.value = state.channel.url;
+    channelToken.value = '';
+    channelTokenClear.checked = false;
+    channelToken.placeholder = channelTokenLabel(true);
     channelState.textContent = 'connected as ' + state.channel.name;
     toast('Channel ' + state.channel.name + '.', 'ok');
   } catch (error) {
@@ -1557,11 +1593,52 @@ async function disconnectChannel() {
   try {
     const saved = await postJson('/api/channel', { url: '' });
     if (!saved.ok) throw new Error(saved.error || 'the channel was refused');
-    state.channel = { url: '', name: '', connected: false };
+    /* The url is cleared and the token is kept, so joining again next time
+       needs only the url. */
+    state.channel = {
+      url: '',
+      name: '',
+      connected: false,
+      token_set: state.channel.token_set,
+    };
     fillChannelForm();
     toast('Channel closed.', 'ok');
   } catch (error) {
     toast(String(error.message || error), 'bad');
+  } finally {
+    setBusy(false);
+  }
+}
+
+/* Whether the token field holds an edit to write: a typed token, or the clear
+   box. A blank field with the box clear keeps the stored token. */
+function channelTokenChanged() {
+  return channelTokenClear.checked || channelToken.value.trim() !== '';
+}
+
+/* Write the token field. The clear box removes the stored token, and the
+   service is left with it, because that token is what joined it. Otherwise a
+   blank field keeps it and a typed one replaces it. */
+async function writeChannelToken() {
+  const token = channelTokenClear.checked ? '' : channelToken.value.trim();
+  setBusy(true, 'saving the channel token\u2026');
+  try {
+    const saved = await postJson('/api/channel/token', { token });
+    if (!saved.ok) throw new Error(saved.error || 'the token was refused');
+    state.channel = {
+      url: state.channel.url,
+      name: token === '' ? '' : state.channel.name,
+      connected: token === '' ? false : state.channel.connected,
+      token_set: saved.token_set === true,
+    };
+    channelToken.value = '';
+    channelTokenClear.checked = false;
+    channelToken.placeholder = channelTokenLabel(state.channel.token_set);
+    if (token === '') fillChannelForm();
+    return state.channel;
+  } catch (error) {
+    toast(String(error.message || error), 'bad');
+    return null;
   } finally {
     setBusy(false);
   }
@@ -1574,6 +1651,7 @@ async function closeSettings() {
   if (settingsLayer.hidden) return;
   let provider = null;
   let notify = null;
+  let channel = null;
   if (providerChanged()) {
     provider = await writeProvider();
     if (!provider) return;
@@ -1582,10 +1660,17 @@ async function closeSettings() {
     notify = await writeNotify();
     if (!notify) return;
   }
+  if (channelTokenChanged()) {
+    channel = await writeChannelToken();
+    if (!channel) return;
+  }
   hideSettings();
   if (provider && notify) toast('Settings saved.', 'ok');
   else if (provider) toast(`Provider ${provider.name} saved.`, 'ok');
   else if (notify) toast(notify.enabled ? 'Notification on.' : 'Notification off.', 'ok');
+  else if (channel) {
+    toast(channel.token_set ? 'Channel token saved.' : 'Channel token cleared.', 'ok');
+  }
 }
 
 /* Cancel drops the edits: the next open fills the fields from the saved state. */
@@ -1699,6 +1784,12 @@ function wire() {
   $('settings-channel-connect').addEventListener('click', connectChannel);
   $('settings-channel-disconnect').addEventListener('click', disconnectChannel);
   channelUrl.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.isComposing) {
+      event.preventDefault();
+      connectChannel();
+    }
+  });
+  channelToken.addEventListener('keydown', (event) => {
     if (event.key === 'Enter' && !event.isComposing) {
       event.preventDefault();
       connectChannel();

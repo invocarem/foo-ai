@@ -298,10 +298,13 @@ class ServiceTests(unittest.TestCase):
                 self.assertEqual(json.loads(body)["error"], error)
 
     def test_a_body_over_the_limit_is_refused(self):
+        # The service refuses on the declared length and never reads a body, so
+        # the request carries none. A body it does not read stays in its socket,
+        # and closing on that sends a reset that can beat the answer to Windows.
         status, body, _location = self.running.request(
             "POST",
             "/",
-            b"{" + b"x" * 70000,
+            None,
             {
                 "Authorization": f"Bearer {TOKEN}",
                 "Content-Type": "application/json",
@@ -937,6 +940,25 @@ class CliTests(unittest.TestCase):
             )
             save_channel_settings(path, url="")
             self.assertEqual(load_channel_settings(path), {"url": "", "token": TOKEN})
+
+    def test_saving_the_channel_token_keeps_the_url_and_clears_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "foo-ai.toml"
+            path.write_text(
+                '[channel]\nurl = "http://127.0.0.1:8832"\nkeep = true\n',
+                encoding="utf-8",
+            )
+            save_channel_settings(path, token=TOKEN)
+            self.assertEqual(
+                load_channel_settings(path),
+                {"url": "http://127.0.0.1:8832", "token": TOKEN},
+            )
+            self.assertIn("keep = true", path.read_text(encoding="utf-8"))
+            save_channel_settings(path, token="")
+            self.assertEqual(
+                load_channel_settings(path),
+                {"url": "http://127.0.0.1:8832", "token": ""},
+            )
 
     def test_interactive_runs_a_channel_line_and_exit(self):
         class FakeAgent:

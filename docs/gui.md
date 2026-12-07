@@ -51,7 +51,7 @@ CLI's `.foo-ai/cli.lock`, so each program keeps its own one-at-a-time rule.
 | `--host ADDR` | Address to serve on. Defaults to `127.0.0.1`. |
 | `--port PORT` | Port to serve on. `0` asks the system for a free one, which is the default. |
 | `--channel URL` | Join that channel service, so a phone can send commands to this session. See [Channel](#channel). |
-| `--channel-token TOKEN` | The channel bearer token. Without the flag it is `FOO_AI_CHANNEL_TOKEN`, then `[channel] token` in the settings file. |
+| `--channel-token TOKEN` | The channel bearer token. Without the flag it is `FOO_AI_CHANNEL_TOKEN`, then `[channel] token` in the settings file, which the Channel block in settings writes. |
 | `--read-timeout SECONDS` | Give up on a round that sends nothing for this long. Defaults to 300; `0` waits forever. |
 | `--no-browser` | Do not open the page in a browser. |
 | `--version` | Print `Foo AI 0.1.0` and exit 0. |
@@ -199,7 +199,7 @@ The page is a document plus a small JSON API. Every write is a `POST` with
 | --- | --- |
 | `GET /` | The document. |
 | `GET /static/<file>` | `styles.css`, `app.js`, and `favicon.svg` from the package. |
-| `GET /api/state` | Workspace, provider, providers, the settings file, step budget, skills, MCP lines, session facts, toggles, the notification, the channel, the background list, and the last context line. The provider carries `api_key_set`, never the key, and `chat_template_kwargs`, or `null` for a provider that sends no local reasoning block. `notify` carries `enabled` and `topic`. `channel` carries `url`, `name`, and `connected`. `background` is an array of `{id, command, status, exit, output}` in start order. `status` is `running` or `exited`. `exit` is `null` while it runs, and the exit code after. `output` is the captured tail, at most 20,000 characters. A stopped entry is removed, so it is not in the array. |
+| `GET /api/state` | Workspace, provider, providers, the settings file, step budget, skills, MCP lines, session facts, toggles, the notification, the channel, the background list, and the last context line. The provider carries `api_key_set`, never the key, and `chat_template_kwargs`, or `null` for a provider that sends no local reasoning block. `notify` carries `enabled` and `topic`. `channel` carries `url`, `name`, `connected`, and `token_set`, which says the settings file holds a token; never the token itself. `background` is an array of `{id, command, status, exit, output}` in start order. `status` is `running` or `exited`. `exit` is `null` while it runs, and the exit code after. `output` is the captured tail, at most 20,000 characters. A stopped entry is removed, so it is not in the array. |
 | `GET /api/history` | The resumed transcript, one object per stored message. |
 | `GET /api/events?after=N` | The events after sequence `N`, the status, the pending command, the background list, and the last context line. The background list is the same `background` array `GET /api/state` returns. |
 | `GET /api/browse?path=DIR` | The folders under one directory, for the workspace picker: `{"ok": true, "path": "...", "parent": "..." or null, "entries": [{"name": "...", "path": "..."}]}`. No `path` reads the open workspace, a file path names its own folder, and a path that is not there answers `{"ok": false, "error": "no such folder: ..."}`. |
@@ -212,7 +212,8 @@ The page is a document plus a small JSON API. Every write is a `POST` with
 | `POST /api/settings` | `{"thinking": ..., "verbose": ..., "yes": ...}` sets the toggles. |
 | `POST /api/notify` | `{"enabled": true, "topic": "..."}` writes the phone notification. A blank topic while enabled makes a new three-word one. See [Notification](notification.md). |
 | `POST /api/notify/test` | Sends the test message to the stored topic and waits for ntfy.sh. |
-| `POST /api/channel` | `{"url": "http://..."}` joins that channel service and saves the url, and `{"url": ""}` leaves it and clears the url. The answer carries `ok`, and `name` with `url` when it joined. See [Channel](#channel). |
+| `POST /api/channel` | `{"url": "http://..."}` joins that channel service and saves the url, and `{"url": ""}` leaves it and clears the url. A `token` field joins with that token and saves it when the join succeeds. The answer carries `ok`, and `name` with `url` when it joined. See [Channel](#channel). |
+| `POST /api/channel/token` | `{"token": "..."}` writes `[channel] token` and keeps the url, and `{"token": ""}` clears the stored token and leaves the service. The answer is `{"ok": true, "token_set": true}`, where `token_set` says the file holds one. A token shorter than 16 characters, or one with a space inside it, is refused. |
 | `POST /api/provider` | `{"name": "..."}` switches provider while idle. |
 | `POST /api/provider/save` | `{"name": "...", "base_url": "...", "model": "...", "context_window": N, "api_key": "...", "chat_template_kwargs": {"reasoning_effort": "...", "thinking": true}}` writes that provider to the settings file and switches to it. An absent `api_key` keeps the stored key, and `""` clears it. An absent `chat_template_kwargs` keeps the body as it is, and a provider that sends none refuses one. |
 | `POST /api/workspace` | `{"path": "..."}` loads another workspace while idle. |
@@ -285,7 +286,8 @@ file, so the values the sheet shows are the values a request sends, and it is
 written whole and atomically, private to the user where the platform has file
 modes. It carries `workspace` for the folder the page opened last,
 `default_provider`, `[providers.*]`, `[page]` for the turn
-options, `[notify]` for the phone notification, and nothing else: MCP
+options, `[notify]` for the phone notification, `[channel]` for the service url
+and its token, and nothing else: MCP
 servers and the step budget belong to the launch file and the workspace. A
 hand-written `[cli]` table there is left as it is, because it belongs to a
 console launch, not to the page. A packaged app needs it because the install directory has
@@ -301,6 +303,17 @@ settings file the page uses (`--config`, default the user's configuration
 directory); the url is saved as `[channel] url`, so the next launch reads it
 again. A packaged window passes no flags, so the saved url is how it joins, and
 the token has to be in that settings file.
+
+The block's **token** field is how the token gets there without editing the file
+by hand: type it and press `Connect`, and the url and the token are both written,
+so the next launch joins with them. The field is write-only, like the provider's
+API key: the page never reads it back, and `GET /api/state` carries only
+`token_set`, which says whether the settings file holds one. A blank field keeps
+the stored token, and closing the sheet with a token typed or the clear box
+ticked writes it the way the other blocks are written. `clear the stored token`
+removes it and leaves the service, because that token is what joined it. A token
+shorter than 16 characters, or one with a space inside it, is refused before
+anything is joined or written; whitespace around a pasted token is trimmed.
 
 A joined page takes a name from the service the way the console program does,
 and the label is the workspace folder and this computer, so the phone's `To`
@@ -319,7 +332,10 @@ channel and leaves the desktop running, because the page has no prompt to quit.
 `POST /api/channel` is the control. Joining saves the url and answering
 `{"url": ""}` leaves and clears it. A url the service would refuse, or a
 missing token, answers `{"ok": false, "error": "..."}` and leaves the session as
-it was. See [Channel](channel.md) for the service and its endpoints.
+it was. `POST /api/channel/token` writes the token alone and keeps the url,
+which is what closing the sheet does when only that field changed; `{"token":
+""}` clears it and leaves the service. See
+[Channel](channel.md) for the service and its endpoints.
 
 ## Security
 

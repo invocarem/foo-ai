@@ -331,6 +331,11 @@ class Handler(BaseHTTPRequestHandler):
             if token is not None and not isinstance(token, str):
                 return self._json({"ok": False, "error": "token must be a string"})
             return self._json(hub.set_channel(url, token))
+        if path == "/api/channel/token":
+            token = body.get("token")
+            if not isinstance(token, str):
+                return self._json({"ok": False, "error": "token must be a string"})
+            return self._json(hub.save_channel_token(token))
         if path == "/api/provider":
             return self._json(hub.set_provider(_text(body.get("name"))))
         if path == "/api/provider/save":

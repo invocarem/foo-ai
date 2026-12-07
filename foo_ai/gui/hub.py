@@ -40,6 +40,7 @@ from foo_ai.client import ChatError, Client
 from foo_ai.config import (
     ConfigError,
     known_providers,
+    load_channel_settings,
     load_config,
     load_notify_settings,
     load_page_settings,
@@ -794,11 +795,46 @@ class Hub:
                 "url": self.channel_url,
                 "name": "" if client is None else client.name,
                 "connected": client is not None,
+                "token_set": self._stored_token(),
             }
+
+    def _stored_token(self) -> bool:
+        """Whether the settings file holds a token a blank field would keep.
+
+        The page reports this instead of the token a flag supplied, because the
+        field's promise is about the next launch: a token typed here is written,
+        and one a flag or the environment gave this launch is not.
+        """
+        if self.user_config is None:
+            return False
+        try:
+            return bool(load_channel_settings(self.user_config)["token"])
+        except ConfigError:
+            return False
 
     def set_channel_token(self, token: str) -> None:
         """The token the page's control uses when it joins a service."""
         self.channel_token = token
+
+    @staticmethod
+    def _channel_token(token: str | None) -> tuple[str | None, str | None]:
+        """The token a save writes, and the error that stops it.
+
+        ``None`` keeps the stored one and ``""`` clears it, which are the two
+        values the page posts for those. Any other string is trimmed of the
+        whitespace a paste brings, and then has to be at least 16 characters
+        with no whitespace left inside it. A string of nothing but whitespace is
+        refused rather than read as a clear, so a stray keypress cannot wipe the
+        stored token.
+        """
+        if token is None:
+            return None, None
+        if token == "":
+            return "", None
+        wanted = token.strip()
+        if not valid_channel_token(wanted):
+            return None, "token must be at least 16 characters with no spaces"
+        return wanted, None
 
     def connect_channel(self, url: str, token: str | None = None) -> dict:
         """Join a channel service: take a name, then run what it holds when idle.
@@ -806,9 +842,12 @@ class Hub:
         The label is the workspace folder and this computer, so the phone's
         ``To`` menu names this session. A url or token the service would refuse
         comes back as an error instead of leaving the session half joined.
+
+        ``token`` is the field the sheet typed; ``None`` joins with the token
+        this launch already holds. That one is replaced only after the service
+        accepts it, so a refused token is not left behind for the next try.
         """
-        if token is not None:
-            self.channel_token = token
+        chosen = self.channel_token if token is None else token
         url = url.strip()
         if url == "":
             return {"ok": False, "error": "the channel url is empty"}
@@ -817,12 +856,12 @@ class Hub:
                 "ok": False,
                 "error": "the channel url must start with http:// or https://",
             }
-        if not valid_channel_token(self.channel_token):
+        if not valid_channel_token(chosen):
             return {"ok": False, "error": "channel has no token"}
         self.disconnect_channel()
         client = ChannelClient(
             url,
-            self.channel_token,
+            chosen,
             label=channel_label(self.workspace),
             client_id=channel_id(self.workspace),
         )
@@ -836,6 +875,7 @@ class Hub:
             }
         runner = ChannelRunner(self, client)
         with self._lock:
+            self.channel_token = chosen
             self.channel = client
             self.channel_url = url
             self._runner = runner
@@ -844,25 +884,62 @@ class Hub:
         return {"ok": True, "name": name, "url": url}
 
     def set_channel(self, url: str, token: str | None = None) -> dict:
-        """The page's control: save the url, then join it or leave it.
+        """The page's control: save the url and the token, then join or leave.
 
-        An empty url leaves the service and saves nothing, so a launch without a
-        flag or a saved url starts with the channel off.
+        ``token`` is the sheet's token field: ``None`` keeps the stored one,
+        ``""`` clears it, and another string replaces it once its shape passes.
+        An empty url leaves the service and saves the url as empty, so a launch
+        without a flag or a saved url starts with the channel off.
         """
         url = url.strip()
+        wanted, error = self._channel_token(token)
+        if error is not None:
+            return {"ok": False, "error": error}
         if url == "":
             self.disconnect_channel()
             result = {"ok": True, "name": "", "url": ""}
         else:
-            result = self.connect_channel(url, token)
+            result = self.connect_channel(url, wanted)
             if not result.get("ok"):
                 return result
-        if self.user_config is not None:
+        # One write at a time: a join and a token save arrive on separate
+        # handlers, and each whole-document write takes its snapshot first.
+        with self._lock:
+            if self.user_config is not None:
+                try:
+                    save_channel_settings(self.user_config, url=url, token=wanted)
+                except ConfigError as exc:
+                    return {"ok": False, "error": str(exc)}
+            if wanted is not None:
+                self.channel_token = wanted
+        return result
+
+    def save_channel_token(self, token: str) -> dict:
+        """Write ``[channel] token``, keeping the url and every other key.
+
+        The sheet's token field is write-only, so this is how a token reaches
+        the file without joining anything: it is typed once, and every launch
+        that reads the file can join with it. ``""`` clears the stored token,
+        which is what the sheet's clear box posts; a clear also leaves the
+        service, because that token is what joined it.
+        """
+        wanted, error = self._channel_token(token)
+        if error is not None:
+            return {"ok": False, "error": error}
+        if wanted is None:
+            wanted = self.channel_token
+        if self.user_config is None:
+            return {"ok": False, "error": "there is no settings file to write"}
+        with self._lock:
             try:
-                save_channel_settings(self.user_config, url=url)
+                save_channel_settings(self.user_config, token=wanted)
             except ConfigError as exc:
                 return {"ok": False, "error": str(exc)}
-        return result
+            self.channel_token = wanted
+        if wanted == "":
+            self.disconnect_channel()
+            self.notice("Channel closed: the stored token was cleared.")
+        return {"ok": True, "token_set": self._stored_token()}
 
     def disconnect_channel(self) -> None:
         """Leave the service and give the name back at once."""

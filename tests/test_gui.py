@@ -28,7 +28,9 @@ from foo_ai.config import (
     ConfigError,
     Provider,
     known_providers,
+    load_channel_settings,
     load_page_workspace,
+    save_channel_settings,
     save_page_workspace,
     valid_topic,
 )
@@ -367,6 +369,7 @@ class GuiServerTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn(b"/api/events", body)
         self.assertIn(b"/api/notify", body)
+        self.assertIn(b"/api/channel/token", body)
         self.assertIn(b"event.usage", body)
         # Closing the sheet writes a block that changed, so the footer wires
         # the save-and-close button next to the one that drops the edits.
@@ -379,6 +382,8 @@ class GuiServerTests(unittest.TestCase):
         self.assertIn(b'id="settings-save-close"', body)
         self.assertIn(b'id="settings-cancel"', body)
         self.assertIn(b'id="settings-channel-url"', body)
+        self.assertIn(b'id="settings-channel-token"', body)
+        self.assertIn(b'id="settings-channel-token-clear"', body)
         self.assertIn(b'id="settings-channel-connect"', body)
         status, body = request(self.base, "/favicon.svg")
         self.assertEqual(status, 200)
@@ -1644,7 +1649,7 @@ class ChannelTests(unittest.TestCase):
         name = self.join()
         self.assertEqual(
             self.hub.state()["channel"],
-            {"url": self.service.url, "name": name, "connected": True},
+            {"url": self.service.url, "name": name, "connected": True, "token_set": False},
         )
         self.assertTrue(
             self.service.wait_for(
@@ -1711,7 +1716,10 @@ class ChannelTests(unittest.TestCase):
         name = self.join()
         self.service.post("/exit", to=name)
         self.assertTrue(self.service.wait_for(lambda: not self.service.presence()["clients"]))
-        self.assertEqual(self.hub.state()["channel"], {"url": self.service.url, "name": "", "connected": False})
+        self.assertEqual(
+            self.hub.state()["channel"],
+            {"url": self.service.url, "name": "", "connected": False, "token_set": False},
+        )
 
     def test_a_bad_url_and_a_missing_token_are_refused(self):
         self.assertFalse(self.hub.connect_channel("ftp://example", CHANNEL_TOKEN)["ok"])
@@ -1750,6 +1758,179 @@ class ChannelTests(unittest.TestCase):
         with open(self.settings, "rb") as handle:
             data = tomllib.load(handle)
         self.assertEqual(data["channel"]["url"], "")
+
+    def test_the_page_control_saves_the_url_and_the_token(self):
+        joined = self.hub.set_channel(self.service.url, CHANNEL_TOKEN)
+        self.assertTrue(joined["ok"], joined)
+        with open(self.settings, "rb") as handle:
+            data = tomllib.load(handle)
+        self.assertEqual(
+            data["channel"], {"url": self.service.url, "token": CHANNEL_TOKEN}
+        )
+        self.assertTrue(self.hub.state()["channel"]["token_set"])
+        left = self.hub.set_channel("")
+        self.assertTrue(left["ok"], left)
+        with open(self.settings, "rb") as handle:
+            data = tomllib.load(handle)
+        self.assertEqual(data["channel"], {"url": "", "token": CHANNEL_TOKEN})
+
+    def test_the_token_field_saves_and_clears_the_stored_token(self):
+        saved = self.hub.save_channel_token(CHANNEL_TOKEN)
+        self.assertEqual(saved, {"ok": True, "token_set": True})
+        with open(self.settings, "rb") as handle:
+            self.assertEqual(tomllib.load(handle)["channel"]["token"], CHANNEL_TOKEN)
+        cleared = self.hub.save_channel_token("")
+        self.assertEqual(cleared, {"ok": True, "token_set": False})
+        with open(self.settings, "rb") as handle:
+            self.assertEqual(tomllib.load(handle)["channel"]["token"], "")
+        self.assertFalse(self.hub.state()["channel"]["token_set"])
+
+    def test_a_token_of_the_wrong_shape_is_refused_before_a_join(self):
+        message = "token must be at least 16 characters with no spaces"
+        self.assertEqual(
+            self.hub.set_channel(self.service.url, "short"),
+            {"ok": False, "error": message},
+        )
+        self.assertIsNone(self.hub.channel)
+        self.assertEqual(
+            self.hub.save_channel_token("two words here"),
+            {"ok": False, "error": message},
+        )
+        self.assertFalse(self.settings.exists())
+
+    def test_a_refused_join_keeps_the_token_the_launch_already_had(self):
+        self.assertFalse(
+            self.hub.connect_channel("http://127.0.0.1:9", "a-token-of-sixteen-x")["ok"]
+        )
+        self.assertEqual(self.hub.channel_token, CHANNEL_TOKEN)
+
+    def test_a_token_saved_while_leaving_reaches_the_file_and_the_page(self):
+        left = self.hub.set_channel("", CHANNEL_TOKEN)
+        self.assertTrue(left["ok"], left)
+        with open(self.settings, "rb") as handle:
+            self.assertEqual(tomllib.load(handle)["channel"]["token"], CHANNEL_TOKEN)
+        self.assertEqual(self.hub.channel_token, CHANNEL_TOKEN)
+        self.assertTrue(self.hub.state()["channel"]["token_set"])
+
+    def test_clearing_the_token_leaves_the_service(self):
+        self.join()
+        self.assertIsNotNone(self.hub.channel)
+        cleared = self.hub.save_channel_token("")
+        self.assertEqual(cleared, {"ok": True, "token_set": False})
+        self.assertIsNone(self.hub.channel)
+        self.assertFalse(self.hub.state()["channel"]["connected"])
+        self.assertTrue(
+            self.service.wait_for(lambda: not self.service.presence()["clients"])
+        )
+
+    def test_a_token_of_only_spaces_is_refused(self):
+        message = "token must be at least 16 characters with no spaces"
+        self.assertEqual(self.hub.save_channel_token("   "), {"ok": False, "error": message})
+        self.assertFalse(self.settings.exists())
+
+    def test_a_token_pasted_with_whitespace_is_trimmed(self):
+        saved = self.hub.save_channel_token(f"  {CHANNEL_TOKEN}\n")
+        self.assertEqual(saved, {"ok": True, "token_set": True})
+        with open(self.settings, "rb") as handle:
+            self.assertEqual(tomllib.load(handle)["channel"]["token"], CHANNEL_TOKEN)
+
+    def test_a_token_cannot_be_saved_without_a_settings_file(self):
+        hub = Hub(
+            self.workspace,
+            client_factory=lambda provider: self.client,
+            user_config=None,
+        )
+        self.addCleanup(hub.close)
+        hub.start()
+        self.assertEqual(
+            hub.save_channel_token(CHANNEL_TOKEN),
+            {"ok": False, "error": "there is no settings file to write"},
+        )
+
+    def test_the_http_endpoint_saves_the_token(self):
+        server = make_server(self.hub, "127.0.0.1", 0)
+        self.addCleanup(server.server_close)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        status, body = request(base, "/api/channel/token", {"token": CHANNEL_TOKEN})
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {"ok": True, "token_set": True})
+        with open(self.settings, "rb") as handle:
+            self.assertEqual(tomllib.load(handle)["channel"]["token"], CHANNEL_TOKEN)
+        status, body = request(base, "/api/channel/token", {"token": 7})
+        self.assertEqual(json.loads(body), {"ok": False, "error": "token must be a string"})
+
+    def test_the_next_launch_joins_with_the_saved_url_and_token(self):
+        self.assertTrue(self.hub.set_channel(self.service.url, CHANNEL_TOKEN)["ok"])
+        self.hub.disconnect_channel()
+        saved = load_channel_settings(self.settings)
+        self.assertEqual(saved, {"url": self.service.url, "token": CHANNEL_TOKEN})
+        relaunched = Hub(
+            self.workspace,
+            client_factory=lambda provider: self.client,
+            user_config=self.settings,
+        )
+        self.addCleanup(relaunched.close)
+        relaunched.start()
+        relaunched.set_channel_token(saved["token"])
+        joined = relaunched.connect_channel(saved["url"])
+        self.assertTrue(joined["ok"], joined)
+        self.assertTrue(relaunched.state()["channel"]["connected"])
+
+    def launch_page(self, *extra: str) -> str:
+        """Start the page on a free port with this settings file, and wait for it."""
+        proc = subprocess.Popen(
+            [
+                sys.executable,
+                "-m",
+                "foo_ai.gui",
+                "--no-browser",
+                "--port",
+                "0",
+                "--config",
+                str(self.settings),
+                *extra,
+            ],
+            cwd=str(self.workspace),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            env=clean_env(),
+        )
+        self.addCleanup(self.stop_page, proc)
+        line = proc.stdout.readline()
+        self.assertTrue(line.startswith("foo-ai-desktop:"), line)
+        return line.split(":", 1)[1].strip()
+
+    @staticmethod
+    def stop_page(proc) -> None:
+        proc.terminate()
+        try:
+            proc.communicate(timeout=15)
+        except subprocess.TimeoutExpired:  # pragma: no cover - defensive
+            proc.kill()
+            proc.communicate()
+
+    def test_a_window_with_no_flags_joins_with_the_saved_token(self):
+        """The packaged window passes no flags, so the page's own file is the source."""
+        save_channel_settings(self.settings, url=self.service.url, token=CHANNEL_TOKEN)
+        state = get_json(self.launch_page(), "api/state")
+        self.assertEqual(state["channel"]["url"], self.service.url)
+        self.assertTrue(state["channel"]["connected"], state["channel"])
+        self.assertTrue(state["channel"]["token_set"], state["channel"])
+        self.assertNotIn(CHANNEL_TOKEN, json.dumps(state))
+
+    def test_the_flag_token_wins_over_the_saved_one(self):
+        """A flag names the token for that run; the file's token is the fallback."""
+        save_channel_settings(
+            self.settings, url=self.service.url, token="a-saved-token-of-16"
+        )
+        state = get_json(self.launch_page("--channel-token", CHANNEL_TOKEN), "api/state")
+        self.assertTrue(state["channel"]["connected"], state["channel"])
+        self.assertNotIn(CHANNEL_TOKEN, json.dumps(state))
 
 
 class GuiCommandLineTests(unittest.TestCase):
