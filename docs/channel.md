@@ -10,8 +10,9 @@ appear on the page.
 The service does not run the agent. It holds text. Three programs meet there.
 The page is one client: Send posts a command to the service and does not run
 the agent. The console program is the other client: it takes that command when
-it is at the `>` prompt, runs it, and posts the turn back. The page reads the
-service to show whether the console program is waiting, working, or not
+it is at the `>` prompt, runs it, and posts the turn back. The desktop page can
+be a client in the same way, taking the command while it is idle. The page reads
+the service to show whether the console program is waiting, working, or not
 connected. The interactive session is what executes a line, so that process
 has to be left running. A one-shot `foo-ai "do the thing"` ignores the channel
 and exits when the answer prints.
@@ -402,8 +403,9 @@ token = "a-token-of-sixteen"
 Only a string of at least 16 characters with no whitespace counts. Any other
 value counts as empty, so a hand-edited file never stops a launch. The program
 reads `token` and does not write the table. The URL is the flag, because a
-quick-tunnel name changes and the token does not. The desktop page does not
-read or write `[channel]`.
+quick-tunnel name changes and the token does not. The desktop page reads the
+same table, saves `url` there when it joins a service, and is described under
+[The desktop page](#the-desktop-page).
 
 The name always comes from the service: a slot from `1` to the slot count,
 handed out by `POST /connect`. The program sends the id it keeps in
@@ -473,3 +475,31 @@ a new failure happens. After a failure the prompt waits up to 3 seconds before
 the next poll, and a typed line during that wait still runs. A `204` is an
 empty queue, not a failure. The error line does not contain the token or the
 URL. A failure does not end the session and does not change the exit code.
+
+### The desktop page
+
+`python -m foo_ai.gui --channel URL` joins the service as a client too, and the
+Channel block in the page's settings does the same while it runs. The token is
+`--channel-token`, then `FOO_AI_CHANNEL_TOKEN`, then `[channel] token` in the
+settings file, and the page saves the url as `[channel] url`, so a launch with
+no flag joins the service it used last. A packaged window passes no flags, so
+the saved url is how it joins.
+
+A joined page takes a name from the pool and posts its label, exactly as the
+console program does, so the phone's `To` menu lists it beside the terminal
+sessions. It polls only while the session is idle: a command that arrives
+during a request waits on the service, and one taken as a request starts is
+held and run at the next idle turn. The command runs as if it had been typed on
+the page, so the transcript shows it and the turn is posted back.
+
+Presence follows the session: `busy` while a request runs, `waiting` while an
+approval bar or an `ask` question holds it, and `idle` when nothing runs, so the
+phone says `Foo needs you.` for that name while the page waits for an answer.
+`/reset`, `/jobs`, `/stop`, a loaded skill, and `/exit` work as they do at the
+prompt; `/exit` leaves the channel and leaves the desktop running, because the
+page has no prompt to quit.
+
+`POST /api/channel` is the control: `{"url": "http://…"}` joins and saves the
+url, and `{"url": ""}` leaves and clears it. A refused url or a missing token
+answers `{"ok": false, "error": "…"}` and leaves the session as it was. See
+[Desktop page](gui.md#channel).

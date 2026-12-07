@@ -46,6 +46,8 @@ const settingsEffort = $('settings-effort');
 const settingsThinkingParam = $('settings-thinking-param');
 const notifyEnabled = $('settings-notify-enabled');
 const notifyTopic = $('settings-notify-topic');
+const channelUrl = $('settings-channel-url');
+const channelState = $('settings-channel-state');
 
 const state = {
   seq: 0,
@@ -67,6 +69,7 @@ const state = {
   verbose: false,
   yes: false,
   notify: { enabled: false, topic: '' },
+  channel: { url: '', name: '', connected: false },
   confirmCommand: '',
   questions: [],
   lastEventAt: null,
@@ -1203,6 +1206,13 @@ function applyState(data) {
   state.notify = data.notify && typeof data.notify === 'object'
     ? { enabled: data.notify.enabled === true, topic: data.notify.topic || '' }
     : { enabled: false, topic: '' };
+  state.channel = data.channel && typeof data.channel === 'object'
+    ? {
+      url: data.channel.url || '',
+      name: data.channel.name || '',
+      connected: data.channel.connected === true,
+    }
+    : { url: '', name: '', connected: false };
   state.status = data.status || 'idle';
   if (Array.isArray(data.todos)) renderTodos(data.todos);
   if (Array.isArray(data.background)) renderBackground(data.background);
@@ -1393,6 +1403,16 @@ function fillProviderForm() {
   const notify = state.notify || { enabled: false, topic: '' };
   notifyEnabled.checked = notify.enabled === true;
   notifyTopic.value = notify.topic || '';
+  fillChannelForm();
+}
+
+/* The channel block: the url to join, and the name the service handed out. */
+function fillChannelForm() {
+  const channel = state.channel || { url: '', name: '', connected: false };
+  channelUrl.value = channel.url || '';
+  channelState.textContent = channel.connected
+    ? 'connected as ' + channel.name
+    : 'not connected';
 }
 
 function openSettings() {
@@ -1508,6 +1528,43 @@ async function saveNotifySettings() {
   if (!notify) return null;
   toast(notify.enabled ? 'Notification on.' : 'Notification off.', 'ok');
   return notify;
+}
+
+/* Join the service in the field, and remember the url for the next launch. */
+async function connectChannel() {
+  const url = channelUrl.value.trim();
+  if (!url) {
+    toast('Type the service url first.', 'bad');
+    return;
+  }
+  setBusy(true, 'joining the channel\u2026');
+  try {
+    const saved = await postJson('/api/channel', { url });
+    if (!saved.ok) throw new Error(saved.error || 'the channel was refused');
+    state.channel = { url: saved.url || url, name: saved.name || '', connected: true };
+    channelUrl.value = state.channel.url;
+    channelState.textContent = 'connected as ' + state.channel.name;
+    toast('Channel ' + state.channel.name + '.', 'ok');
+  } catch (error) {
+    toast(String(error.message || error), 'bad');
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function disconnectChannel() {
+  setBusy(true, 'leaving the channel\u2026');
+  try {
+    const saved = await postJson('/api/channel', { url: '' });
+    if (!saved.ok) throw new Error(saved.error || 'the channel was refused');
+    state.channel = { url: '', name: '', connected: false };
+    fillChannelForm();
+    toast('Channel closed.', 'ok');
+  } catch (error) {
+    toast(String(error.message || error), 'bad');
+  } finally {
+    setBusy(false);
+  }
 }
 
 /* Every way out of the sheet but Cancel keeps what the page holds: a block
@@ -1637,6 +1694,14 @@ function wire() {
     if (event.key === 'Enter' && !event.isComposing) {
       event.preventDefault();
       saveNotifySettings();
+    }
+  });
+  $('settings-channel-connect').addEventListener('click', connectChannel);
+  $('settings-channel-disconnect').addEventListener('click', disconnectChannel);
+  channelUrl.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.isComposing) {
+      event.preventDefault();
+      connectChannel();
     }
   });
   /* Enter in a provider field saves that provider. */

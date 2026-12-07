@@ -50,6 +50,8 @@ CLI's `.foo-ai/cli.lock`, so each program keeps its own one-at-a-time rule.
 | `--yes` | Run shell commands without asking, including a background start. The page can toggle it. A stop does not ask. |
 | `--host ADDR` | Address to serve on. Defaults to `127.0.0.1`. |
 | `--port PORT` | Port to serve on. `0` asks the system for a free one, which is the default. |
+| `--channel URL` | Join that channel service, so a phone can send commands to this session. See [Channel](#channel). |
+| `--channel-token TOKEN` | The channel bearer token. Without the flag it is `FOO_AI_CHANNEL_TOKEN`, then `[channel] token` in the settings file. |
 | `--read-timeout SECONDS` | Give up on a round that sends nothing for this long. Defaults to 300; `0` waits forever. |
 | `--no-browser` | Do not open the page in a browser. |
 | `--version` | Print `Foo AI 0.1.0` and exit 0. |
@@ -197,7 +199,7 @@ The page is a document plus a small JSON API. Every write is a `POST` with
 | --- | --- |
 | `GET /` | The document. |
 | `GET /static/<file>` | `styles.css`, `app.js`, and `favicon.svg` from the package. |
-| `GET /api/state` | Workspace, provider, providers, the settings file, step budget, skills, MCP lines, session facts, toggles, the notification, the background list, and the last context line. The provider carries `api_key_set`, never the key, and `chat_template_kwargs`, or `null` for a provider that sends no local reasoning block. `notify` carries `enabled` and `topic`. `background` is an array of `{id, command, status, exit, output}` in start order. `status` is `running` or `exited`. `exit` is `null` while it runs, and the exit code after. `output` is the captured tail, at most 20,000 characters. A stopped entry is removed, so it is not in the array. |
+| `GET /api/state` | Workspace, provider, providers, the settings file, step budget, skills, MCP lines, session facts, toggles, the notification, the channel, the background list, and the last context line. The provider carries `api_key_set`, never the key, and `chat_template_kwargs`, or `null` for a provider that sends no local reasoning block. `notify` carries `enabled` and `topic`. `channel` carries `url`, `name`, and `connected`. `background` is an array of `{id, command, status, exit, output}` in start order. `status` is `running` or `exited`. `exit` is `null` while it runs, and the exit code after. `output` is the captured tail, at most 20,000 characters. A stopped entry is removed, so it is not in the array. |
 | `GET /api/history` | The resumed transcript, one object per stored message. |
 | `GET /api/events?after=N` | The events after sequence `N`, the status, the pending command, the background list, and the last context line. The background list is the same `background` array `GET /api/state` returns. |
 | `GET /api/browse?path=DIR` | The folders under one directory, for the workspace picker: `{"ok": true, "path": "...", "parent": "..." or null, "entries": [{"name": "...", "path": "..."}]}`. No `path` reads the open workspace, a file path names its own folder, and a path that is not there answers `{"ok": false, "error": "no such folder: ..."}`. |
@@ -210,6 +212,7 @@ The page is a document plus a small JSON API. Every write is a `POST` with
 | `POST /api/settings` | `{"thinking": ..., "verbose": ..., "yes": ...}` sets the toggles. |
 | `POST /api/notify` | `{"enabled": true, "topic": "..."}` writes the phone notification. A blank topic while enabled makes a new three-word one. See [Notification](notification.md). |
 | `POST /api/notify/test` | Sends the test message to the stored topic and waits for ntfy.sh. |
+| `POST /api/channel` | `{"url": "http://..."}` joins that channel service and saves the url, and `{"url": ""}` leaves it and clears the url. The answer carries `ok`, and `name` with `url` when it joined. See [Channel](#channel). |
 | `POST /api/provider` | `{"name": "..."}` switches provider while idle. |
 | `POST /api/provider/save` | `{"name": "...", "base_url": "...", "model": "...", "context_window": N, "api_key": "...", "chat_template_kwargs": {"reasoning_effort": "...", "thinking": true}}` writes that provider to the settings file and switches to it. An absent `api_key` keeps the stored key, and `""` clears it. An absent `chat_template_kwargs` keeps the body as it is, and a provider that sends none refuses one. |
 | `POST /api/workspace` | `{"path": "..."}` loads another workspace while idle. |
@@ -287,6 +290,36 @@ servers and the step budget belong to the launch file and the workspace. A
 hand-written `[cli]` table there is left as it is, because it belongs to a
 console launch, not to the page. A packaged app needs it because the install directory has
 no `foo-ai.toml` of its own, and a user cannot write to that directory anyway.
+
+## Channel
+
+The page can be a client of a channel service, so a phone can send a command to
+this session and read the turn on its own page. It joins at launch with
+`--channel URL`, or when the Channel block in settings is connected. The token
+is `--channel-token`, then `FOO_AI_CHANNEL_TOKEN`, then `[channel] token` in the
+settings file the page uses (`--config`, default the user's configuration
+directory); the url is saved as `[channel] url`, so the next launch reads it
+again. A packaged window passes no flags, so the saved url is how it joins, and
+the token has to be in that settings file.
+
+A joined page takes a name from the service the way the console program does,
+and the label is the workspace folder and this computer, so the phone's `To`
+menu names it. The page polls only while it is idle: a command sent during a
+request stays on the service until that request ends, and one taken in the
+moment a request started is held and run at the next idle turn. A command runs
+as if it had been typed, so the transcript shows it, the page shows the turn,
+and the exchange is posted back for the phone.
+
+Presence follows the session: `busy` while a request runs, `waiting` while an
+approval bar or an `ask` question holds it, so the phone says `Foo needs you.`
+for that name, and `idle` when nothing runs. `/reset`, `/jobs`, `/stop`, a
+loaded skill, and `/exit` work as they do at the prompt; `/exit` leaves the
+channel and leaves the desktop running, because the page has no prompt to quit.
+
+`POST /api/channel` is the control. Joining saves the url and answering
+`{"url": ""}` leaves and clears it. A url the service would refuse, or a
+missing token, answers `{"ok": false, "error": "..."}` and leaves the session as
+it was. See [Channel](channel.md) for the service and its endpoints.
 
 ## Security
 

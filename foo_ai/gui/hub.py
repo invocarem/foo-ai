@@ -28,6 +28,14 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from foo_ai.agent import Agent
+from foo_ai.channel import (
+    ChannelClient,
+    ChannelError,
+    TranscriptSink,
+    channel_id,
+    channel_label,
+    valid_channel_url,
+)
 from foo_ai.client import ChatError, Client
 from foo_ai.config import (
     ConfigError,
@@ -37,9 +45,11 @@ from foo_ai.config import (
     load_page_settings,
     local_reasoning,
     merge_reasoning,
+    save_channel_settings,
     save_notify_settings,
     save_page_settings,
     save_page_workspace,
+    valid_channel_token,
     valid_topic,
     write_provider_settings,
 )
@@ -47,7 +57,7 @@ from foo_ai.mcp import McpPool
 from foo_ai.notify import NotifyError, compose, post_ntfy, question_text, random_topic
 from foo_ai.session import Session
 from foo_ai.skill import load_skills, match_slash, system_prompt
-from foo_ai.tools import Toolbox, is_background_shell_result, latest_todos
+from foo_ai.tools import Toolbox, format_jobs, is_background_shell_result, latest_todos
 
 _EVENT_LIMIT = 20_000
 _WAIT = 0.1
@@ -197,6 +207,101 @@ class _HubSink:
         self.hub._emit("todos", "", todos=copied)
 
 
+class ChannelRunner:
+    """Poll a channel service while the session is idle, and run what arrives.
+
+    A command runs the way a line typed on the page does, so the page shows the
+    turn and the phone reads the answer. A command that arrives while the
+    session is busy stays on the service until it is idle again; one taken in
+    the moment a page request started is held and run at the next idle turn.
+    """
+
+    interval = 0.25
+
+    def __init__(self, hub: "Hub", client: ChannelClient) -> None:
+        self.hub = hub
+        self.client = client
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._held = ""
+        self._down = False
+
+    def start(self) -> None:
+        self._thread = threading.Thread(
+            target=self._loop, name="foo-ai-channel-poll", daemon=True
+        )
+        self._thread.start()
+
+    def stop(self) -> None:
+        """Stop polling and give the name back at once."""
+        self._stop.set()
+        thread, self._thread = self._thread, None
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=5)
+        self.client.release()
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            if self.hub.status != "idle":
+                self._stop.wait(self.interval)
+                continue
+            text = self._next_command()
+            if text is None:
+                continue
+            command = text.strip()
+            if command:
+                self._run(command, text)
+
+    def _next_command(self) -> str | None:
+        if self._held:
+            text, self._held = self._held, ""
+            return text
+        try:
+            text = self.client.take(1)
+        except ChannelError as exc:
+            self._failed(exc)
+            self._stop.wait(self.client.retry_wait)
+            return None
+        self._down = False
+        return text
+
+    def _failed(self, exc: ChannelError) -> None:
+        if self._down:
+            return
+        self._down = True
+        detail = str(exc)
+        self.hub.notice(f"channel failed: {detail}" if detail else "channel failed")
+
+    def _run(self, command: str, text: str) -> None:
+        """Run one command the way the prompt would, and report a refusal."""
+        if command in {"/exit", "/quit"}:
+            self.hub.notice("channel: left the channel on /exit")
+            self.hub.disconnect_channel()
+            return
+        if command == "/reset":
+            result = self.hub.reset()
+        elif command == "/jobs" or command.startswith("/jobs "):
+            result = self.hub.jobs(command[len("/jobs"):].strip())
+        elif command == "/stop" or command.startswith("/stop "):
+            result = self.hub.stop_command(command[len("/stop"):].strip())
+        else:
+            skills = self.hub.skills
+            if skills is not None and match_slash(command, skills) is not None:
+                result = self.hub.slash(command)
+            else:
+                result = self.hub.ask(text)
+                if not result.get("ok"):
+                    if self.hub.status != "idle":
+                        self._held = text
+                    else:
+                        self.hub.notice(
+                            f"channel: {result.get('error') or 'the command was refused'}"
+                        )
+                return
+        if not result.get("ok"):
+            self.hub.notice(f"channel: {result.get('error') or 'the command was refused'}")
+
+
 class Hub:
     """One session: the agent, its transcript, and the requests running against it."""
 
@@ -223,6 +328,7 @@ class Hub:
         self.client_factory = client_factory
         self.read_timeout = read_timeout
         self.sink = _HubSink(self)
+        self.collector = TranscriptSink(self.sink)
         self.events: list[dict] = []
         self.status = "idle"
         self.config = None
@@ -245,6 +351,10 @@ class Hub:
         self.notify_enabled = False
         self.notify_topic = ""
         self.notify_send = post_ntfy
+        self.channel: ChannelClient | None = None
+        self.channel_url = ""
+        self.channel_token = ""
+        self._runner: ChannelRunner | None = None
 
     # ------------------------------------------------------------- lifecycle
 
@@ -273,6 +383,7 @@ class Hub:
         self._emit("notice", f"Workspace {self.workspace}")
 
     def close(self) -> None:
+        self.disconnect_channel()
         self.cancel()
         worker = self._worker
         if worker is not None:
@@ -309,7 +420,7 @@ class Hub:
                 session=session,
                 toolbox=toolbox,
                 client=self._make_client(config.provider),
-                sink=self.sink,
+                sink=self.collector,
                 max_steps=self._budget(config),
             )
         except BaseException:
@@ -422,6 +533,7 @@ class Hub:
                 "thinking": self.thinking,
                 "yes": self.yes,
                 "notify": {"enabled": self.notify_enabled, "topic": self.notify_topic},
+                "channel": self.channel_state(),
                 "usage": self._usage,
                 "todos": [dict(item) for item in self._todos],
                 "background": background,
@@ -515,6 +627,9 @@ class Hub:
     def _work(self, call, prompt: str) -> None:
         outcome = "ready"
         detail = prompt
+        failed = ""
+        self._publish("user", prompt)
+        self._presence("busy")
         try:
             call()
         except Cancelled:
@@ -522,13 +637,16 @@ class Hub:
             outcome = ""
         except ChatError as exc:
             detail = str(exc)
+            failed = detail
             self._emit("error", detail)
             outcome = "error"
         except Exception as exc:
             detail = f"{type(exc).__name__}: {exc}"
+            failed = detail
             self._emit("error", detail)
             outcome = "error"
         finally:
+            answer = self.collector.take_output()
             with self._lock:
                 self.status = "idle"
                 self._worker = None
@@ -537,6 +655,11 @@ class Hub:
             if outcome:
                 self._notify(outcome, detail)
             self._emit("done", "")
+            self._presence("idle")
+            if answer:
+                self._publish("assistant", answer)
+            if failed:
+                self._publish("error", failed)
 
     def cancel(self) -> dict:
         with self._lock:
@@ -574,6 +697,7 @@ class Hub:
             self.status = "approving"
         self._notify("approval", command)
         self._emit("confirm", command)
+        self._presence("waiting")
         try:
             while not pending["event"].wait(_WAIT):
                 self._check_cancel()
@@ -583,6 +707,7 @@ class Hub:
                 self._approval = None
                 if self.status == "approving":
                     self.status = "running"
+            self._presence("busy")
             self._emit("confirm_done", "allowed" if pending["answer"] else "denied")
 
     def answer(self, answers: object) -> dict:
@@ -623,6 +748,7 @@ class Hub:
             self.status = "asking"
         self._notify("question", question_text(questions))
         self._emit("ask", "", questions=pending["questions"])
+        self._presence("waiting")
         try:
             while not pending["event"].wait(_WAIT):
                 self._check_cancel()
@@ -634,7 +760,134 @@ class Hub:
                 self._question = None
                 if self.status == "asking":
                     self.status = "running"
+            self._presence("busy")
             self._emit("ask_done", "")
+
+    # --------------------------------------------------------------- channel
+
+    def notice(self, text: str) -> None:
+        """One line in the activity log, without failing anything."""
+        self._emit("notice", text)
+
+    def _presence(self, state: str) -> None:
+        """Tell the service what this session is doing, when a channel is on."""
+        client = self.channel
+        if client is None:
+            return
+        if state == "busy":
+            client.mark_busy(True)
+        elif state == "waiting":
+            client.mark_waiting(True)
+        elif state == "idle":
+            client.mark_busy(False)
+
+    def _publish(self, role: str, text: str) -> None:
+        """Post one transcript line to the channel, when there is one."""
+        client = self.channel
+        if client is not None and text.strip():
+            client.publish(role, text)
+
+    def channel_state(self) -> dict:
+        with self._lock:
+            client = self.channel
+            return {
+                "url": self.channel_url,
+                "name": "" if client is None else client.name,
+                "connected": client is not None,
+            }
+
+    def set_channel_token(self, token: str) -> None:
+        """The token the page's control uses when it joins a service."""
+        self.channel_token = token
+
+    def connect_channel(self, url: str, token: str | None = None) -> dict:
+        """Join a channel service: take a name, then run what it holds when idle.
+
+        The label is the workspace folder and this computer, so the phone's
+        ``To`` menu names this session. A url or token the service would refuse
+        comes back as an error instead of leaving the session half joined.
+        """
+        if token is not None:
+            self.channel_token = token
+        url = url.strip()
+        if url == "":
+            return {"ok": False, "error": "the channel url is empty"}
+        if not valid_channel_url(url):
+            return {
+                "ok": False,
+                "error": "the channel url must start with http:// or https://",
+            }
+        if not valid_channel_token(self.channel_token):
+            return {"ok": False, "error": "channel has no token"}
+        self.disconnect_channel()
+        client = ChannelClient(
+            url,
+            self.channel_token,
+            label=channel_label(self.workspace),
+            client_id=channel_id(self.workspace),
+        )
+        try:
+            name = client.connect()
+        except ChannelError as exc:
+            detail = str(exc)
+            return {
+                "ok": False,
+                "error": f"channel failed: {detail}" if detail else "channel failed",
+            }
+        runner = ChannelRunner(self, client)
+        with self._lock:
+            self.channel = client
+            self.channel_url = url
+            self._runner = runner
+        runner.start()
+        self.notice(f"Channel {name} · {url}")
+        return {"ok": True, "name": name, "url": url}
+
+    def set_channel(self, url: str, token: str | None = None) -> dict:
+        """The page's control: save the url, then join it or leave it.
+
+        An empty url leaves the service and saves nothing, so a launch without a
+        flag or a saved url starts with the channel off.
+        """
+        url = url.strip()
+        if url == "":
+            self.disconnect_channel()
+            result = {"ok": True, "name": "", "url": ""}
+        else:
+            result = self.connect_channel(url, token)
+            if not result.get("ok"):
+                return result
+        if self.user_config is not None:
+            try:
+                save_channel_settings(self.user_config, url=url)
+            except ConfigError as exc:
+                return {"ok": False, "error": str(exc)}
+        return result
+
+    def disconnect_channel(self) -> None:
+        """Leave the service and give the name back at once."""
+        with self._lock:
+            runner, self._runner = self._runner, None
+            self.channel = None
+        if runner is not None:
+            runner.stop()
+
+    def jobs(self, ident: str) -> dict:
+        """``/jobs`` from the channel: the background commands, as the prompt prints them."""
+        with self._lock:
+            agent = self.agent
+        if agent is None:
+            return {"ok": False, "error": "the session is not loaded"}
+        self.notice(format_jobs(agent.toolbox.jobs_state(), ident or None))
+        return {"ok": True}
+
+    def stop_command(self, ident: str) -> dict:
+        """``/stop`` from the channel, reported in the activity log."""
+        result = self.stop_background(ident or None)
+        if result.get("ok"):
+            names = list(result.get("stopped") or []) + list(result.get("cleared") or [])
+            self.notice("background: " + (", ".join(names) if names else "nothing was running"))
+        return result
 
     # ------------------------------------------------------------- settings
 

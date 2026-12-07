@@ -31,7 +31,7 @@ from foo_ai.channel import (
     open_server,
 )
 from foo_ai.cli import _interactive, build_parser
-from foo_ai.config import load_channel_settings
+from foo_ai.config import load_channel_settings, save_channel_settings
 
 TOKEN = "a-token-of-sixteen"
 
@@ -915,10 +915,28 @@ class CliTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "foo-ai.toml"
             path.write_text('[channel]\ntoken = "short"\n', encoding="utf-8")
-            self.assertEqual(load_channel_settings(path), {"token": ""})
-            path.write_text(f'[channel]\ntoken = "{TOKEN}"\nkeep = true\n', encoding="utf-8")
-            self.assertEqual(load_channel_settings(path), {"token": TOKEN})
+            self.assertEqual(load_channel_settings(path), {"url": "", "token": ""})
+            path.write_text(
+                f'[channel]\nurl = " http://127.0.0.1:8832 "\ntoken = "{TOKEN}"\nkeep = true\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                load_channel_settings(path),
+                {"url": "http://127.0.0.1:8832", "token": TOKEN},
+            )
             self.assertIn("keep = true", path.read_text(encoding="utf-8"))
+
+    def test_saving_the_channel_url_keeps_the_token(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "foo-ai.toml"
+            path.write_text(f'[channel]\ntoken = "{TOKEN}"\n', encoding="utf-8")
+            save_channel_settings(path, url="http://127.0.0.1:8832")
+            self.assertEqual(
+                load_channel_settings(path),
+                {"url": "http://127.0.0.1:8832", "token": TOKEN},
+            )
+            save_channel_settings(path, url="")
+            self.assertEqual(load_channel_settings(path), {"url": "", "token": TOKEN})
 
     def test_interactive_runs_a_channel_line_and_exit(self):
         class FakeAgent:

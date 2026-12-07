@@ -14,6 +14,7 @@ import json
 import os
 import queue
 import secrets
+import socket
 import sys
 import tempfile
 import threading
@@ -478,6 +479,13 @@ def channel_id(workspace: Path | None) -> str:
     except OSError:
         pass
     return fresh
+
+
+def channel_label(workspace: Path | None) -> str:
+    """What the page shows beside a name: the workspace folder and this computer."""
+    if workspace is None:
+        return socket.gethostname()
+    return f"{Path(workspace).name}@{socket.gethostname()}"
 
 
 def _authorized(presented: str, token: str) -> bool:

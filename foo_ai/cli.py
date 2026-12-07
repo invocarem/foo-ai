@@ -5,13 +5,12 @@ from __future__ import annotations
 import argparse
 import os
 import re
-import socket
 import sys
 from pathlib import Path
 
 from foo_ai.agent import Agent
 from foo_ai.client import ChatError, Client
-from foo_ai.channel import ChannelClient, TranscriptSink, make_channel
+from foo_ai.channel import ChannelClient, TranscriptSink, channel_label, make_channel
 from foo_ai.config import (
     ConfigError,
     load_channel_settings,
@@ -539,7 +538,7 @@ def _channel_token(args, settings: dict | None) -> str:
 
 def _channel_label(workspace: Path) -> str:
     """What the page shows beside the name: the workspace folder and this computer."""
-    return f"{workspace.name}@{socket.gethostname()}"
+    return channel_label(workspace)
 
 
 def _release_channel(channel: ChannelClient | None) -> None:

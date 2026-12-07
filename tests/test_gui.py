@@ -22,6 +22,7 @@ from email.message import EmailMessage
 from pathlib import Path
 from unittest import mock
 
+from foo_ai.channel import ChannelServer, CommandQueue
 from foo_ai.client import ChatError, Client, Completion
 from foo_ai.config import (
     ConfigError,
@@ -377,6 +378,8 @@ class GuiServerTests(unittest.TestCase):
         self.assertIn(b"ntfy.sh", body)
         self.assertIn(b'id="settings-save-close"', body)
         self.assertIn(b'id="settings-cancel"', body)
+        self.assertIn(b'id="settings-channel-url"', body)
+        self.assertIn(b'id="settings-channel-connect"', body)
         status, body = request(self.base, "/favicon.svg")
         self.assertEqual(status, 200)
         self.assertIn(b"<svg", body)
@@ -1553,11 +1556,217 @@ class GuiServerTests(unittest.TestCase):
         }])
 
 
+CHANNEL_TOKEN = "a-token-of-sixteen"
+
+
+class RunningChannel:
+    """One channel service on a free port, stopped when the test ends."""
+
+    def __init__(self, path: Path, slots: int = 2):
+        self.server = ChannelServer(
+            ("127.0.0.1", 0), CHANNEL_TOKEN, CommandQueue(path), slots=slots
+        )
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.port = self.server.server_address[1]
+        self.url = f"http://127.0.0.1:{self.port}"
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=2)
+
+    def _get(self, path: str):
+        request = urllib.request.Request(
+            self.url + path, headers={"Authorization": f"Bearer {CHANNEL_TOKEN}"}
+        )
+        with urllib.request.urlopen(request, timeout=5) as response:
+            return json.loads(response.read().decode("utf-8"))
+
+    def post(self, text: str, to: str = "") -> None:
+        body: dict = {"text": text}
+        if to:
+            body["to"] = to
+        request = urllib.request.Request(
+            self.url + "/",
+            data=json.dumps(body).encode("utf-8"),
+            method="POST",
+            headers={
+                "Authorization": f"Bearer {CHANNEL_TOKEN}",
+                "Content-Type": "application/json",
+            },
+        )
+        with urllib.request.urlopen(request, timeout=5) as response:
+            response.read()
+
+    def presence(self) -> dict:
+        return self._get("/presence")
+
+    def log(self) -> list[dict]:
+        return self._get("/log?since=0")["entries"]
+
+    def wait_for(self, predicate, timeout: float = 10.0) -> bool:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if predicate():
+                return True
+            time.sleep(0.05)
+        return False
+
+
+class ChannelTests(unittest.TestCase):
+    """The desktop session joining a channel service as a client."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.workspace = Path(self.tmp.name).resolve()
+        self.settings = self.workspace / "settings" / "foo-ai.toml"
+        self.service = RunningChannel(Path(self.tmp.name) / "channel.jsonl")
+        self.addCleanup(self.service.close)
+        self.client = ScriptedClient()
+        self.hub = Hub(
+            self.workspace,
+            client_factory=lambda provider: self.client,
+            user_config=self.settings,
+        )
+        self.hub.start()
+        self.hub.set_channel_token(CHANNEL_TOKEN)
+        self.addCleanup(self.hub.close)
+
+    def join(self, slots_name: str = "1") -> str:
+        joined = self.hub.connect_channel(self.service.url, CHANNEL_TOKEN)
+        self.assertTrue(joined["ok"], joined)
+        self.assertEqual(joined["name"], slots_name)
+        return joined["name"]
+
+    def test_connecting_takes_a_name_the_phone_lists(self):
+        name = self.join()
+        self.assertEqual(
+            self.hub.state()["channel"],
+            {"url": self.service.url, "name": name, "connected": True},
+        )
+        self.assertTrue(
+            self.service.wait_for(
+                lambda: any(
+                    client["name"] == name for client in self.service.presence()["clients"]
+                )
+            )
+        )
+        listed = self.service.presence()["clients"][0]
+        self.assertEqual(listed["state"], "idle")
+        self.assertEqual(listed["label"], f"{self.workspace.name}@{socket.gethostname()}")
+
+    def test_a_command_from_the_phone_runs_and_the_turn_is_posted(self):
+        self.client.rounds.append(answer("Done."))
+        name = self.join()
+        self.service.post("run the tests", to=name)
+        self.assertTrue(
+            self.service.wait_for(
+                lambda: any(
+                    entry["role"] == "assistant" and entry["text"] == "Done."
+                    for entry in self.service.log()
+                )
+            ),
+            self.service.log(),
+        )
+        roles = [(entry["role"], entry["text"], entry["name"]) for entry in self.service.log()]
+        self.assertIn(("user", "run the tests", name), roles)
+        self.assertIn(("assistant", "Done.", name), roles)
+        self.assertIn(
+            ("user", "run the tests"),
+            [(event["kind"], event["text"]) for event in self.hub.events],
+        )
+
+    def test_a_command_waits_while_a_page_request_runs(self):
+        self.client.rounds.extend([answer("First."), answer("Second.")])
+        name = self.join()
+        self.hub.ask("from the page")
+        self.service.post("from the phone", to=name)
+        self.assertTrue(self.service.wait_for(lambda: len(self.client.seen) == 2))
+        prompts = [round_["messages"][-1]["content"] for round_ in self.client.seen]
+        self.assertEqual(prompts, ["from the page", "from the phone"])
+
+    def test_the_page_says_waiting_while_an_approval_holds_the_turn(self):
+        self.client.rounds.extend(
+            [tool_call("shell", {"command": "echo hi"}), answer("Done.")]
+        )
+        name = self.join()
+        self.service.post("echo hi", to=name)
+        self.assertTrue(self.service.wait_for(lambda: self.hub.status == "approving"))
+        self.assertTrue(
+            self.service.wait_for(
+                lambda: self.service.presence()["clients"][0]["state"] == "waiting"
+            )
+        )
+        self.hub.approve(True)
+        self.assertTrue(
+            self.service.wait_for(
+                lambda: self.service.presence()["clients"]
+                and self.service.presence()["clients"][0]["state"] == "idle"
+            )
+        )
+
+    def test_exit_from_the_phone_leaves_the_channel_and_frees_the_name(self):
+        name = self.join()
+        self.service.post("/exit", to=name)
+        self.assertTrue(self.service.wait_for(lambda: not self.service.presence()["clients"]))
+        self.assertEqual(self.hub.state()["channel"], {"url": self.service.url, "name": "", "connected": False})
+
+    def test_a_bad_url_and_a_missing_token_are_refused(self):
+        self.assertFalse(self.hub.connect_channel("ftp://example", CHANNEL_TOKEN)["ok"])
+        self.assertFalse(self.hub.connect_channel("http://127.0.0.1:9", "")["ok"])
+        self.assertIsNone(self.hub.channel)
+
+    def test_the_http_endpoint_joins_and_leaves(self):
+        server = make_server(self.hub, "127.0.0.1", 0)
+        self.addCleanup(server.server_close)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        status, body = request(base, "/api/channel", {"url": self.service.url})
+        self.assertEqual(status, 200)
+        joined = json.loads(body)
+        self.assertTrue(joined["ok"], joined)
+        self.assertEqual(joined["name"], "1")
+        self.assertEqual(self.hub.state()["channel"]["connected"], True)
+        status, body = request(base, "/api/channel", {"url": ""})
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(body)["ok"])
+        self.assertIsNone(self.hub.channel)
+        status, body = request(base, "/api/channel", {"url": 7})
+        self.assertEqual(json.loads(body), {"ok": False, "error": "url must be a string"})
+
+    def test_the_page_control_saves_the_url_and_forgets_it_on_leave(self):
+        joined = self.hub.set_channel(self.service.url)
+        self.assertTrue(joined["ok"], joined)
+        with open(self.settings, "rb") as handle:
+            data = tomllib.load(handle)
+        self.assertEqual(data["channel"]["url"], self.service.url)
+        left = self.hub.set_channel("")
+        self.assertTrue(left["ok"], left)
+        self.assertIsNone(self.hub.channel)
+        with open(self.settings, "rb") as handle:
+            data = tomllib.load(handle)
+        self.assertEqual(data["channel"]["url"], "")
+
+
 class GuiCommandLineTests(unittest.TestCase):
     def test_the_config_flag_is_accepted(self):
         args = build_parser().parse_args(["--config", "settings/foo-ai.toml"])
         self.assertEqual(args.config, "settings/foo-ai.toml")
         self.assertIsNone(build_parser().parse_args([]).config)
+
+    def test_the_channel_flags_are_accepted(self):
+        args = build_parser().parse_args(
+            ["--channel", "http://127.0.0.1:8832", "--channel-token", CHANNEL_TOKEN]
+        )
+        self.assertEqual(args.channel, "http://127.0.0.1:8832")
+        self.assertEqual(args.channel_token, CHANNEL_TOKEN)
+        plain = build_parser().parse_args([])
+        self.assertIsNone(plain.channel)
+        self.assertIsNone(plain.channel_token)
 
     def test_version_prints_and_exits_zero(self):
         with tempfile.TemporaryDirectory() as folder:

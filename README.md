@@ -45,7 +45,7 @@ foo-ai
 
 `requirements.txt` has no third-party packages. It installs this directory with `-e .`, which is the same as `pip install -e .`.
 
-Inside the session, `/reset` archives the conversation and starts a new one. `/exit` quits. `/jobs` lists background commands and `/stop` stops them. `/explore how does config load` runs the built-in explore skill. `/review` runs the built-in review skill, and `/review focus on auth` passes that remainder as its task. The transcript is stored in `.foo-ai/session.jsonl` under the workspace and reloaded on the next launch. `--show-thinking` prints the model's reasoning. `--verbose` prints full tool output. `--yes` runs shell commands without asking, including a background start. Those three are saved defaults too: `[cli] thinking`, `[cli] verbose`, and `[cli] yes` in the settings file `--config` names, and `--no-show-thinking`, `--no-verbose`, and `--no-yes` turn one off for the run that names it. `--notify` posts the desktop page's ntfy.sh messages when a request finishes, fails, or waits for you; it is off by default, and `--no-notify` says so. The topic is the one the page stores, and `--config PATH` names that settings file, as it does for the page. `--channel URL` takes the next interactive command from a channel service at that URL, and posts each turn so the page shows it; a one-shot run ignores it. The token is `--channel-token`, or `FOO_AI_CHANNEL_TOKEN`, or `[channel] token` in that settings file. Each run takes a name from the service, so one service on one port holds several agents — one per repository or computer — and the id kept in `.foo-ai/channel-id` brings the same name back after a restart. See [docs/channel.md](docs/channel.md).
+Inside the session, `/reset` archives the conversation and starts a new one. `/exit` quits. `/jobs` lists background commands and `/stop` stops them. `/explore how does config load` runs the built-in explore skill. `/review` runs the built-in review skill, and `/review focus on auth` passes that remainder as its task. The transcript is stored in `.foo-ai/session.jsonl` under the workspace and reloaded on the next launch. `--show-thinking` prints the model's reasoning. `--verbose` prints full tool output. `--yes` runs shell commands without asking, including a background start. Those three are saved defaults too: `[cli] thinking`, `[cli] verbose`, and `[cli] yes` in the settings file `--config` names, and `--no-show-thinking`, `--no-verbose`, and `--no-yes` turn one off for the run that names it. `--notify` posts the desktop page's ntfy.sh messages when a request finishes, fails, or waits for you; it is off by default, and `--no-notify` says so. The topic is the one the page stores, and `--config PATH` names that settings file, as it does for the page. `--channel URL` takes the next interactive command from a channel service at that URL, and posts each turn so the page shows it; a one-shot run ignores it. The token is `--channel-token`, or `FOO_AI_CHANNEL_TOKEN`, or `[channel] token` in that settings file. See [Channel](#channel).
 
 Copy `foo-ai.example.toml` to `foo-ai.toml` in the launch directory to change providers. `foo-ai.toml` is local and holds API keys; do not commit it. `--provider` or `FOO_AI_PROVIDER` chooses a name. `FOO_AI_BASE_URL`, `FOO_AI_MODEL`, and `FOO_AI_API_KEY` override the selected provider.
 
@@ -55,7 +55,7 @@ Copy `foo-ai.example.toml` to `foo-ai.toml` in the launch directory to change pr
 python -m foo_ai.gui
 ```
 
-That serves the same agent as a page on the loopback interface and opens it in a browser. `foo-ai-desktop` is the same command after the install above, and `--no-browser` skips the browser. It takes `--workspace`, `--provider`, `--config`, `--max-steps`, `--show-thinking`, `--verbose`, `--yes`, `--host`, and `--port`, so it reads providers and the workspace as the CLI does; a launch without `--workspace` opens the folder the page opened last, and `--config` names the settings file the page writes, and defaults to the user's configuration directory.
+That serves the same agent as a page on the loopback interface and opens it in a browser. `foo-ai-desktop` is the same command after the install above, and `--no-browser` skips the browser. It takes `--workspace`, `--provider`, `--config`, `--max-steps`, `--show-thinking`, `--verbose`, `--yes`, `--host`, `--port`, `--channel`, and `--channel-token`, so it reads providers, the workspace, and the channel as the CLI does; a launch without `--workspace` opens the folder the page opened last, and `--config` names the settings file the page writes, and defaults to the user's configuration directory.
 
 The page has a workspace pane, the transcript, and an activity pane. The answer streams into the transcript, each tool call is a card whose result stays folded, reasoning is a folded `thinking` block, and a shell command opens an amber bar with `Deny` and `Run`. A background command then stays in the left pane until it exits or the user stops it. A question from the `ask` tool opens a popup with its options and a line for your own answer, and the `todo_write` list shows in the left pane with a progress bar. Reloading the page shows that list again. The provider can be switched while idle and configured in settings, where its base URL, model, and API key are saved to a settings file of the page's own, beside the turn options; the local provider also edits its `chat_template_kwargs` reasoning fields there, and a cloud provider has none; the workspace can be opened from the page, or browsed for with its `Browse…` picker. `/reset`, `/exit`, and a loaded skill as `/name arguments` work as they do at the prompt. Everything is served by the standard library: the program still has no third-party packages.
 
@@ -70,6 +70,31 @@ npm start
 ```
 
 Node is needed for the window only; `python -m foo_ai.gui` runs without it. On Linux, AppArmor usually blocks the sandbox Electron expects, and the AppImage also needs FUSE 2. See [docs/gui.md](docs/gui.md) for those steps, and for the API, the events, the guards, and the window's menu.
+
+## Channel
+
+A small service can hold the next command for an interactive session and show the exchange on a phone. It does not run the agent: it holds text. The page posts a command, the console program at its `>` prompt takes it and runs it, and the turn is posted back, so the phone reads the answer. A one-shot run ignores the channel, and a command waits until the session is back at the prompt.
+
+```sh
+scripts/run-channel-container.sh        # container, 0.0.0.0:8832, five names
+scripts/serve-channel.sh                # no Docker, 127.0.0.1:8832
+python -m foo_ai.channel --token TOKEN  # the bare service, 127.0.0.1:8765
+```
+
+The first builds `services/channel/Dockerfile` and replaces the container `foo-ai-channel`, which Docker restarts after a reboot, so the service needs no unit of its own; `CHANNEL_SLOTS`, `CHANNEL_PORT`, `CHANNEL_PUBLISH`, and `CHANNEL_CONFIG_DIR` change its name count, port, published address, and queue directory.
+
+The token is the only gate, and it is written once, in `cli.local.toml` beside this README, a name that `*.local.toml` keeps out of git:
+
+```toml
+[channel]
+token = "…"        # openssl rand -hex 32; at least 16 characters, no spaces
+```
+
+`scripts/channel-token.sh` prints that value, and both scripts hand it to the service in `FOO_AI_CHANNEL_TOKEN`, which keeps it out of `ps`. A session takes its token from `--channel-token`, then `FOO_AI_CHANNEL_TOKEN`, then that table.
+
+Open the service on the phone, paste the token once, and pick the session in `To`. Each interactive session — a console program or the desktop page — takes a name from the pool — `--slots` says how many may hold one at once, default 1 — and the id in `.foo-ai/channel-id` brings that name back after a restart, so one service on one port holds several agents, one per repository or computer. The desktop page joins with `--channel`, or from its settings sheet, which saves `[channel] url` so the next launch reads it again. The page says `Foo is waiting.`, `Foo is working.`, or `Foo needs you.` for the name you picked, and `Foo is not connected.` when that session is gone. The queue, the transcript, and the name map are `channel.jsonl`, `channel-log.jsonl`, and `channel-names.json` in the configuration directory, beside the settings file.
+
+A session on another computer points at the same service, `--channel http://<server>:8832` over Tailscale, or at a `cloudflared` quick tunnel for a phone that is off the tailnet; the tunnel name changes on every start, the token does not. Standard input is read whether or not it is a terminal, so a session fed by a pipe runs those lines and then keeps serving the channel. See [docs/channel.md](docs/channel.md) for the HTTP API, the files, and the service units.
 
 ## Tests
 

@@ -211,6 +211,21 @@
                 <button class="ghost" id="settings-notify-test" type="button">Send test</button>
               </div>
             </div>
+            <div class="sheet-split" id="settings-channel">
+              <h3>Channel</h3>
+              <p class="sheet-note">Join a channel service so a phone can send commands to this
+                session, and read each turn on its page. The token is <b>[channel] token</b> in
+                the settings file, or <b>--channel-token</b>. The url is saved when you connect,
+                and a launch reads it again.</p>
+              <label class="sheet-field"><span>service</span>
+                <input id="settings-channel-url" type="text" spellcheck="false" autocomplete="off" placeholder="http://127.0.0.1:8832">
+              </label>
+              <p class="sheet-note" id="settings-channel-state">not connected</p>
+              <div class="row">
+                <button class="ghost" id="settings-channel-connect" type="button">Connect</button>
+                <button class="ghost" id="settings-channel-disconnect" type="button">Disconnect</button>
+              </div>
+            </div>
           </section>
         </div>
         <footer class="sheet-foot">

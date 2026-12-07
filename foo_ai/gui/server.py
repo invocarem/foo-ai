@@ -39,7 +39,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from foo_ai import __version__
-from foo_ai.config import ConfigError, load_page_workspace, user_config_path
+from foo_ai.config import ConfigError, load_channel_settings, load_page_workspace, user_config_path
 from foo_ai.gui.hub import KEEP_KEY, Hub
 from foo_ai.lock import FileLock
 
@@ -323,6 +323,14 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(hub.set_notify(enabled, topic))
         if path == "/api/notify/test":
             return self._json(hub.send_test())
+        if path == "/api/channel":
+            url = body.get("url", "")
+            token = body.get("token")
+            if not isinstance(url, str):
+                return self._json({"ok": False, "error": "url must be a string"})
+            if token is not None and not isinstance(token, str):
+                return self._json({"ok": False, "error": "token must be a string"})
+            return self._json(hub.set_channel(url, token))
         if path == "/api/provider":
             return self._json(hub.set_provider(_text(body.get("name"))))
         if path == "/api/provider/save":
@@ -357,6 +365,18 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--yes", action="store_true")
     parser.add_argument("--host", default=DEFAULT_HOST, metavar="ADDR")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, metavar="PORT")
+    parser.add_argument(
+        "--channel",
+        default=None,
+        metavar="URL",
+        help="join this channel service, so a phone can send commands to this session",
+    )
+    parser.add_argument(
+        "--channel-token",
+        default=None,
+        metavar="TOKEN",
+        help="the channel bearer token (default: FOO_AI_CHANNEL_TOKEN, then [channel] token)",
+    )
     parser.add_argument(
         "--read-timeout",
         type=float,
@@ -495,6 +515,21 @@ def main(argv: list[str] | None = None) -> int:
         except OSError as exc:
             sys.stderr.write(f"cannot read the workspace: {exc}\n")
             return 1
+        # The flag wins, then the environment, then the saved url and token, as
+        # the console program reads them. A refused channel leaves the page up.
+        saved = load_channel_settings(user_config)
+        channel_url = args.channel if args.channel is not None else saved["url"]
+        channel_token = (
+            args.channel_token
+            if args.channel_token is not None
+            else os.environ.get("FOO_AI_CHANNEL_TOKEN", "").strip() or saved["token"]
+        )
+        hub.set_channel_token(channel_token)
+        if channel_url.strip():
+            joined = hub.connect_channel(channel_url)
+            if not joined.get("ok"):
+                sys.stderr.write(f"{joined['error']}\n")
+                hub.notice(joined["error"])
         if args.host not in _LOOPBACK:
             sys.stderr.write(
                 f"warning: {args.host} serves the page off the loopback interface, "

@@ -25,4 +25,4 @@ Python 3.11 or newer. The running program has no third-party dependencies. Parse
 
 [Notification](notification.md) is an addition beside the page. When it is on, the page posts to ntfy.sh so a phone subscribed to the topic can show that a request finished, failed, or is waiting. The console program sends the same messages only with `--notify`, which is off by default.
 
-[Channel](channel.md) is an addition beside the console program. A service on one computer holds commands a phone submits. `--channel URL` makes an interactive session take the next command from that service. A one-shot run ignores it.
+[Channel](channel.md) is an addition beside the console program and the desktop page. A service on one computer holds commands a phone submits. `--channel URL` makes an interactive session take the next command from that service, in a terminal or in the desktop window, and a one-shot run ignores it.

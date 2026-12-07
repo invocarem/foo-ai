@@ -691,14 +691,15 @@ def load_notify_settings(path: Path | None) -> dict[str, bool | str]:
 
 
 def load_channel_settings(path: Path | None) -> dict[str, str]:
-    """``token`` from the ``[channel]`` table.
+    """``url`` and ``token`` from the ``[channel]`` table.
 
-    A missing file, or a missing table, leaves the token empty. Only a string
-    of at least 16 characters with no whitespace counts, so a hand-edited file
-    never stops a launch. The program reads the token and does not write the
-    table.
+    A missing file, or a missing table, leaves both empty. Only a string of at
+    least 16 characters with no whitespace counts as a token, so a hand-edited
+    file never stops a launch. ``url`` is handed on as written; the program that
+    uses it checks the shape. The console program reads the table, and the
+    desktop page writes ``url`` there when it joins a service.
     """
-    settings = {"token": ""}
+    settings = {"url": "", "token": ""}
     if path is None:
         return settings
     try:
@@ -713,10 +714,28 @@ def load_channel_settings(path: Path | None) -> dict[str, str]:
         return settings
     if not isinstance(table, dict):
         raise ConfigError(f"{path}: channel must be a table")
+    url = table.get("url")
+    if isinstance(url, str):
+        settings["url"] = url.strip()
     token = table.get("token")
     if isinstance(token, str) and valid_channel_token(token):
         settings["token"] = token
     return settings
+
+
+def save_channel_settings(path: Path, *, url: str) -> None:
+    """Write ``[channel] url``, keeping the token and every other key."""
+    try:
+        present = path.is_file()
+    except OSError as exc:
+        raise ConfigError(f"cannot read {path}: {exc}") from None
+    data = _read_settings(path) if present else {}
+    table = data.get("channel")
+    if not isinstance(table, dict):
+        table = {}
+    table["url"] = url
+    data["channel"] = table
+    _write_settings(path, data)
 
 
 def save_notify_settings(path: Path, *, enabled: bool, topic: str) -> None:
