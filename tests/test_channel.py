@@ -774,7 +774,7 @@ class ClientTests(unittest.TestCase):
             running.post_json("hello from the phone")
             client = ChannelClient(f"http://127.0.0.1:{running.port}", TOKEN)
             stdout = io.StringIO()
-            with mock.patch("sys.stdin.isatty", return_value=False), mock.patch("sys.stdout", stdout):
+            with mock.patch("sys.stdin", io.StringIO("")), mock.patch("sys.stdout", stdout):
                 self.assertEqual(client.read("\n> "), "hello from the phone")
             self.assertIn("\n> hello from the phone\n", stdout.getvalue())
 
@@ -792,7 +792,7 @@ class ClientTests(unittest.TestCase):
         client.take = flaky
         stderr = io.StringIO()
         stdout = io.StringIO()
-        with mock.patch("sys.stdin.isatty", return_value=False), mock.patch("sys.stdout", stdout), mock.patch(
+        with mock.patch("sys.stdin", io.StringIO("")), mock.patch("sys.stdout", stdout), mock.patch(
             "sys.stderr", stderr
         ):
             self.assertEqual(client.read("> "), "go")
@@ -836,6 +836,55 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(found.get("first"), "typed")
         self.assertEqual(found.get("second"), "from the phone")
         self.assertIn("from the phone\n", stdout.getvalue())
+
+    def test_a_piped_line_runs_and_the_end_of_the_pipe_keeps_the_channel(self):
+        class Piped(ChannelClient):
+            def __init__(self):
+                super().__init__("http://127.0.0.1:9", TOKEN)
+                self.polls = 0
+
+            def take(self, wait: int = 1):
+                self.polls += 1
+                return "from the phone" if self._stdin_done else None
+
+        client = Piped()
+        stdout = io.StringIO()
+        with mock.patch("sys.stdin", io.StringIO("hi\n")), mock.patch("sys.stdout", stdout):
+            self.assertEqual(client.read("\n> "), "hi")
+            self.assertEqual(client.read("\n> "), "from the phone")
+        self.assertTrue(client._stdin_done)
+        self.assertFalse(client._stdin_terminal)
+
+    def test_end_of_file_on_a_terminal_still_exits(self):
+        class Terminal(io.StringIO):
+            def isatty(self) -> bool:
+                return True
+
+        client = ChannelClient("http://127.0.0.1:9", TOKEN)
+        client.take = lambda wait=1: None
+        with mock.patch("sys.stdin", Terminal("")), mock.patch("sys.stdout", io.StringIO()):
+            with self.assertRaises(EOFError):
+                client.read("\n> ")
+        self.assertTrue(client._stdin_terminal)
+
+    def test_the_end_of_a_pipe_keeps_the_prompt_through_a_failed_poll(self):
+        client = ChannelClient("http://127.0.0.1:9", TOKEN)
+        client.retry_wait = 0.2
+        calls = {"n": 0}
+
+        def flaky(wait: int = 1):
+            calls["n"] += 1
+            if calls["n"] < 3:
+                raise ChannelError("the channel server did not answer")
+            return "go"
+
+        client.take = flaky
+        with mock.patch("sys.stdin", io.StringIO("")), mock.patch("sys.stdout", io.StringIO()), mock.patch(
+            "sys.stderr", io.StringIO()
+        ):
+            self.assertEqual(client.read("> "), "go")
+        self.assertTrue(client._stdin_done)
+        self.assertEqual(calls["n"], 3)
 
 
 class CliTests(unittest.TestCase):

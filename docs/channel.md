@@ -452,10 +452,12 @@ A line from the service is one command. Slash commands work as they do when
 typed, including `/exit`. An empty line is ignored. A command may contain
 newlines; `ask` receives the whole text.
 
-When standard input is not a terminal, the prompt does not read it, and end of
-file on standard input does not exit. The service is the only source of
-commands, and `/exit` on the channel is what ends the session. Ctrl-C at the
-prompt still exits 0.
+Standard input is read whether or not it is a terminal, so a run fed by a pipe
+or a file runs those lines too. End of file on a terminal — Ctrl-D — exits as it
+always has. End of file on a pipe or a file only stops the keyboard: the run
+keeps serving the channel until `/exit` arrives on it or Ctrl-C is pressed, so
+`printf 'run the tests\n' | foo-ai --channel …` runs that line and then stays
+connected.
 
 A poll that fails prints one line on standard error and keeps the prompt:
 

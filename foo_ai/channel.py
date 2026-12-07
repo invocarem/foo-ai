@@ -1369,7 +1369,9 @@ class ChannelClient:
         self._busy = False
         self._state = "busy"
         self._beater: threading.Thread | None = None
-        self._stdin: queue.Queue[str | None] | None = None
+        self._stdin: queue.Queue[object] | None = None
+        self._stdin_terminal = False
+        self._stdin_done = False
 
     presence_interval = 2.0
 
@@ -1597,7 +1599,8 @@ class ChannelClient:
 
         A service line is written after the prompt. A typed line is not written
         again, because the terminal already echoed it. End of file on a terminal
-        raises ``EOFError``. When standard input is not a terminal it is not read.
+        raises ``EOFError``; end of file on a pipe or a file only stops the
+        keyboard, so a run fed by a pipe keeps serving the channel.
         """
         self._ensure_stdin()
         sys.stdout.write(prompt)
@@ -1635,33 +1638,39 @@ class ChannelClient:
                 return text
 
     def _ensure_stdin(self) -> None:
-        if self._stdin is not None or not sys.stdin.isatty():
+        if self._stdin is not None or self._stdin_done:
             return
         self._stdin = queue.Queue()
+        self._stdin_terminal = sys.stdin.isatty()
         thread = threading.Thread(target=self._read_stdin, name="foo-ai-channel-stdin", daemon=True)
         thread.start()
 
     def _read_stdin(self) -> None:
         assert self._stdin is not None
+        end: object = None if self._stdin_terminal else _NO_MORE
         while True:
             try:
                 line = sys.stdin.readline()
             except Exception:
-                self._stdin.put(None)
+                self._stdin.put(end)
                 return
             if line == "":
-                self._stdin.put(None)
+                self._stdin.put(end)
                 return
             self._stdin.put(line.rstrip("\n"))
 
     def _typed(self):
-        """A line already read, ``None`` at end of file, or ``_MISSING``."""
-        if self._stdin is None:
+        """A line already read, ``None`` at the end of a terminal, or ``_MISSING``."""
+        if self._stdin is None or self._stdin_done:
             return _MISSING
         try:
-            return self._stdin.get_nowait()
+            value = self._stdin.get_nowait()
         except queue.Empty:
             return _MISSING
+        if value is _NO_MORE:
+            self._stdin_done = True
+            return _MISSING
+        return value
 
     def _sleep_or_typed(self):
         deadline = time.monotonic() + self.retry_wait
@@ -1669,13 +1678,17 @@ class ChannelClient:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return _MISSING
-            if self._stdin is None:
+            if self._stdin is None or self._stdin_done:
                 time.sleep(min(remaining, 0.2))
                 continue
             try:
-                return self._stdin.get(timeout=min(remaining, 0.2))
+                value = self._stdin.get(timeout=min(remaining, 0.2))
             except queue.Empty:
                 continue
+            if value is _NO_MORE:
+                self._stdin_done = True
+                continue
+            return value
 
     def _release_held(self) -> str:
         text = self._held or ""
@@ -1702,6 +1715,13 @@ class _Missing:
 
 
 _MISSING = _Missing()
+
+
+class _NoMore:
+    """The keyboard ended and was not a terminal, so only the channel is left."""
+
+
+_NO_MORE = _NoMore()
 
 
 def _root(url: str) -> str:
