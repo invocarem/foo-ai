@@ -319,6 +319,19 @@ is `200` and `{"ok": true}`. A name that is not held answers `400` and
 `{"error": "name is not connected"}`, and a name another client holds answers
 `409` and `{"error": "name is held by another client"}`.
 
+`POST /update` points a held name at another identity, which is what a desktop
+page does when it switches workspace. The body is JSON,
+`{"name": "1", "id": "<client id>", "new_id": "<client id>", "label":
+"repo-b@latitude"}`, and the bearer token is required. `id` is the client that
+holds the name now and is what authorises the change; `new_id` is the client
+that holds it afterwards; `label` is optional and replaces the one the page
+shows. The name is never freed, so the page keeps listing it and no other
+program can take the slot in between. The new id remembers the name, so a later
+launch of that workspace gets it back, and the old id keeps its own memory of
+it. Success is `200` and `{"ok": true, "name": "1"}`. A name nobody holds
+answers `400` and `{"error": "name is not connected"}`, and a name another
+client holds answers `409` and `{"error": "name is held by another client"}`.
+
 `GET /next` is the console program. It requires the bearer token. `wait` is
 the number of seconds to hold an empty queue. A missing `wait` is 25. `wait`
 must be an integer from 0 to 25. `name` is the client name; without it the call
@@ -432,6 +445,8 @@ Any other path answers `404` and `{"error": "not found"}`.
 | `label` that is not a string | 400 | `{"error": "label must be a string"}` |
 | `POST /connect` with every name held | 409 | `{"error": "no free name"}` |
 | `POST /release` of a name that is not held | 400 | `{"error": "name is not connected"}` |
+| `POST /update` of a name that is not held | 400 | `{"error": "name is not connected"}` |
+| `new_id` that is missing, empty, or not a client id | 400 | `{"error": "new_id must be a client id"}` |
 | `questions` that is not a list, or more than three | 400 | `{"error": "questions must be a list of at most 3 objects"}` |
 | A question that is not an object, or has no `id` | 400 | `{"error": "each question needs an id"}` |
 | A question with no `header` or no `question` | 400 | `{"error": "each question needs a header and a question"}` |
@@ -574,6 +589,14 @@ sessions. It polls only while the session is idle: a command that arrives
 during a request waits on the service, and one taken as a request starts is
 held and run at the next idle turn. The command runs as if it had been typed on
 the page, so the transcript shows it and the turn is posted back.
+
+A workspace switch moves the identity, not the name: the page keeps the name
+the phone already lists and gives it this folder's label and
+`.foo-ai/channel-id` with `POST /update`, so no slot is ever freed and the
+phone never loses the session. A service that has forgotten the name, as a
+restart leaves it, is joined again the way a fresh launch joins. A page that
+can do neither leaves the channel, and the phone says
+`Foo is not connected.`
 
 Presence follows the session: `busy` while a request runs, `waiting` while an
 approval bar or an `ask` question holds it, and `idle` when nothing runs, so the

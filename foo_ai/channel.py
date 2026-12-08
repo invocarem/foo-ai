@@ -1235,6 +1235,27 @@ class Clients:
             del self._held[name]
             return True
 
+    def update(self, name: str, client_id: str, label: str | None) -> bool:
+        """Give a held name another owner, keeping the slot the phone shows.
+
+        The name is never free here, so no other program can take it while the
+        owner changes, and the page keeps the name it already lists. The new id
+        remembers the name from now on, so a later launch of that workspace gets
+        it back; the old id keeps its own memory of it. ``False`` when the name
+        is not held, which is what a service restart leaves behind.
+        """
+        with self._lock:
+            self._expire()
+            entry = self._held.get(name)
+            if entry is None:
+                return False
+            entry["id"] = client_id
+            if label is not None:
+                entry["label"] = label
+            entry["until"] = self._now() + PRESENCE_GRACE
+            self._remember(client_id, name)
+            return True
+
     def owner(self, name: str) -> str | None:
         """The client id holding ``name``, or ``None`` when nobody does."""
         with self._lock:
@@ -1377,6 +1398,9 @@ class ChannelHandler(BaseHTTPRequestHandler):
             return
         if path == "/answer":
             self._post_answer()
+            return
+        if path == "/update":
+            self._post_update()
             return
         if path != "/":
             self._json(404, {"error": "not found"})
@@ -1637,6 +1661,40 @@ class ChannelHandler(BaseHTTPRequestHandler):
         self.server.clients.release(name, client_id)
         self.server.asks.drop(name)
         self._json(200, {"ok": True})
+
+    def _post_update(self) -> None:
+        """Point a held name at another identity, keeping the name.
+
+        The id that holds the name now is what authorises the change, so a
+        second client cannot claim a slot that is already answered for. The
+        name is not freed at any point, so the page never loses the session.
+        """
+        if not _authorized(_bearer(self.headers.get("Authorization", "")), self.server.token):
+            self._json(401, {"error": "unauthorized"})
+            return
+        body = self._body()
+        if body is None:
+            self._json(400, {"error": "the body is too large"})
+            return
+        if _media_type(self.headers.get("Content-Type", "")) != "application/json":
+            self._json(400, {"error": "expected a JSON object or a form"})
+            return
+        name, client_id, new_id, label, error = _update_json(body)
+        if error:
+            self._json(400, {"error": error})
+            return
+        if not self._slot(name):
+            self._json(400, {"error": "name must be a slot"})
+            return
+        owner = self.server.clients.owner(name)
+        if owner is None:
+            self._json(400, {"error": "name is not connected"})
+            return
+        if owner != client_id:
+            self._json(409, {"error": "name is held by another client"})
+            return
+        self.server.clients.update(name, new_id, label)
+        self._json(200, {"ok": True, "name": name})
 
     def _slot(self, name: str) -> bool:
         """A name the service hands out, or the anonymous one."""
@@ -1930,6 +1988,29 @@ def _answer_json(body: bytes) -> tuple[str, list[dict], str]:
             {"id": item["id"], "selected": [label.strip()[:MAX_TEXT] for label in selected]}
         )
     return name, answers, ""
+
+
+def _update_json(body: bytes) -> tuple[str, str, str, str | None, str]:
+    """The name, the id that holds it, the id that takes it, the label, and the error sentence."""
+    try:
+        value = json.loads(body.decode("utf-8"))
+    except (UnicodeError, json.JSONDecodeError):
+        return "", "", "", None, "expected a JSON object or a form"
+    if not isinstance(value, dict):
+        return "", "", "", None, "expected a JSON object or a form"
+    name = _name_from(value.get("name"))
+    if name is None:
+        return "", "", "", None, "name must be a string"
+    client_id = _client_id(value.get("id"))
+    if client_id is None:
+        return "", "", "", None, "id must be a string"
+    new_id = _client_id(value.get("new_id"))
+    if new_id is None or new_id == "":
+        return "", "", "", None, "new_id must be a client id"
+    label = _label_from(value.get("label"))
+    if label is False:
+        return "", "", "", None, "label must be a string"
+    return name, client_id, new_id, label, ""
 
 
 def _client_id(raw) -> str | None:
@@ -2334,6 +2415,48 @@ class ChannelClient:
             if line is not _MISSING:
                 return ("typed", line)
         return ("none", None)
+
+    def update(self, label: str, client_id: str) -> str:
+        """Keep this name and point it at another workspace identity.
+
+        The service changes the owner and the label in one step, so the name is
+        never free: the phone keeps the name it already lists, and another
+        program cannot take the slot in between. The client takes the new
+        identity first, so a service that has forgotten the name can be joined
+        again with ``connect`` afterwards. Raise ``ChannelError`` when the
+        service refuses, and the caller decides whether to rejoin.
+        """
+        self.label = label[:MAX_LABEL]
+        previous, self.id = self.id, client_id
+        request = urllib.request.Request(
+            f"{self.url}/update",
+            data=json.dumps(
+                {"name": self.name, "id": previous, "new_id": client_id, "label": self.label},
+                ensure_ascii=False,
+            ).encode("utf-8"),
+            method="POST",
+            headers={
+                "Authorization": f"Bearer {self.token}",
+                "Content-Type": "application/json",
+            },
+        )
+        response = self._send(request, 10)
+        try:
+            status = getattr(response, "status", None) or response.getcode()
+            raw = response.read()
+        finally:
+            response.close()
+        if status != 200:
+            raise ChannelError(f"HTTP {status}")
+        try:
+            value = json.loads(raw.decode("utf-8"))
+        except (UnicodeError, json.JSONDecodeError):
+            raise ChannelError("") from None
+        if not isinstance(value, dict) or not isinstance(value.get("name"), str):
+            raise ChannelError("") from None
+        self.name = value["name"]
+        self._down = False
+        return self.name
 
     def connect(self) -> str:
         """Take this client's name from the service. Raise ``ChannelError`` when none is free."""

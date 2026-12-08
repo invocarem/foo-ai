@@ -131,6 +131,26 @@ class ClientsTests(unittest.TestCase):
         self.assertEqual(clients.state(""), "busy")
         self.assertEqual([entry["name"] for entry in clients.report()], ["1", ""])
 
+    def test_an_update_moves_the_owner_and_the_label_but_keeps_the_name(self):
+        clients = Clients(slots=2)
+        self.assertEqual(clients.connect("a", "repo-a@latitude", 30), "1")
+        self.assertTrue(clients.update("1", "b", "repo-b@latitude"))
+        self.assertEqual(clients.owner("1"), "b")
+        self.assertEqual(
+            clients.report(), [{"name": "1", "label": "repo-b@latitude", "state": "idle"}]
+        )
+        self.assertEqual(clients.connect("b", "repo-b@latitude", 30), "1")
+        self.assertEqual(clients.connect("a", "repo-a@latitude", 30), "2")
+        self.assertFalse(clients.update("9", "c", "repo-c@latitude"))
+
+    def test_an_update_holds_the_name_until_the_grace_runs_out(self):
+        now = [0.0]
+        clients = Clients(slots=1, now=lambda: now[0])
+        self.assertEqual(clients.connect("a", "repo-a@latitude", 1), "1")
+        now[0] = 1
+        self.assertEqual(clients.report(), [])
+        self.assertFalse(clients.update("1", "b", "repo-b@latitude"))
+
     def test_a_waiting_name_is_reported_as_waiting(self):
         clients = Clients(slots=1)
         clients.note("1", "a", "waiting", 6)
@@ -867,6 +887,65 @@ class ServiceTests(unittest.TestCase):
         status, body, _location = self.running.request("GET", "/ask?name=1", headers=self._auth())
         self.assertEqual(status, 204)
 
+    def test_an_update_moves_the_name_to_another_workspace_identity(self):
+        headers = {"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"}
+        joined = json.dumps({"id": "c1", "label": "repo-a@latitude"}).encode("utf-8")
+        status, body, _location = self.running.request("POST", "/connect", joined, headers)
+        self.assertEqual(status, 200)
+        name = json.loads(body)["name"]
+        moved = json.dumps(
+            {"name": name, "id": "c1", "new_id": "c2", "label": "repo-b@latitude"}
+        ).encode("utf-8")
+        status, body, _location = self.running.request("POST", "/update", moved, headers)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {"ok": True, "name": name})
+        status, body, _location = self.running.request("GET", "/presence", headers=self._auth())
+        self.assertEqual(
+            json.loads(body)["clients"],
+            [{"name": name, "label": "repo-b@latitude", "state": "idle", "queued": 0}],
+        )
+        released = json.dumps({"name": name, "id": "c1"}).encode("utf-8")
+        status, body, _location = self.running.request("POST", "/release", released, headers)
+        self.assertEqual(status, 409)
+        self.assertEqual(json.loads(body), {"error": "name is held by another client"})
+        released = json.dumps({"name": name, "id": "c2"}).encode("utf-8")
+        status, body, _location = self.running.request("POST", "/release", released, headers)
+        self.assertEqual(status, 200)
+
+    def test_an_update_is_refused_for_an_unknown_name_a_wrong_owner_and_a_bad_body(self):
+        headers = {"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"}
+        moved = json.dumps(
+            {"name": "1", "id": "c1", "new_id": "c2", "label": "repo-b@latitude"}
+        ).encode("utf-8")
+        status, body, _location = self.running.request("POST", "/update", moved, headers)
+        self.assertEqual(status, 400)
+        self.assertEqual(json.loads(body), {"error": "name is not connected"})
+        joined = json.dumps({"id": "c1", "label": "repo-a@latitude"}).encode("utf-8")
+        self.running.request("POST", "/connect", joined, headers)
+        wrong = json.dumps(
+            {"name": "1", "id": "c9", "new_id": "c2", "label": "repo-b@latitude"}
+        ).encode("utf-8")
+        status, body, _location = self.running.request("POST", "/update", wrong, headers)
+        self.assertEqual(status, 409)
+        self.assertEqual(json.loads(body), {"error": "name is held by another client"})
+        blank = json.dumps(
+            {"name": "1", "id": "c1", "new_id": "", "label": "repo-b@latitude"}
+        ).encode("utf-8")
+        status, body, _location = self.running.request("POST", "/update", blank, headers)
+        self.assertEqual(status, 400)
+        self.assertEqual(json.loads(body), {"error": "new_id must be a client id"})
+        status, body, _location = self.running.request(
+            "POST", "/update", moved, {"Authorization": "Bearer a-wrong-token-here", "Content-Type": "application/json"}
+        )
+        self.assertEqual(status, 401)
+        self.assertEqual(json.loads(body), {"error": "unauthorized"})
+        off_slot = json.dumps(
+            {"name": "9", "id": "c1", "new_id": "c2", "label": "repo-b@latitude"}
+        ).encode("utf-8")
+        status, body, _location = self.running.request("POST", "/update", off_slot, headers)
+        self.assertEqual(status, 400)
+        self.assertEqual(json.loads(body), {"error": "name must be a slot"})
+
     def test_an_unknown_path_is_not_found(self):
         status, body, _location = self.running.request("GET", "/queue")
         self.assertEqual(status, 404)
@@ -1074,6 +1153,35 @@ class ClientTests(unittest.TestCase):
             )
             self.assertEqual(client.wait_for_answer(0, typed=False), ("phone", answers))
             self.assertIsNone(client.take_answers(0))
+
+    def test_update_keeps_the_name_and_moves_the_owner_and_the_label(self):
+        with tempfile.TemporaryDirectory() as directory:
+            running = Running(Path(directory) / "channel.jsonl")
+            self.addCleanup(running.close)
+            with mock.patch("sys.stderr", io.StringIO()):
+                client = make_channel(f"http://127.0.0.1:{running.port}", TOKEN, "repo-a@latitude")
+            self.assertEqual(client.name, "1")
+            self.assertEqual(client.update("repo-b@latitude", "the-new-client-id"), "1")
+            self.assertEqual(client.name, "1")
+            self.assertEqual(client.label, "repo-b@latitude")
+            self.assertEqual(client.id, "the-new-client-id")
+            status, body, _location = running.request(
+                "GET", "/presence", headers={"Authorization": f"Bearer {TOKEN}"}
+            )
+            self.assertEqual(
+                json.loads(body)["clients"],
+                [{"name": "1", "label": "repo-b@latitude", "state": "idle", "queued": 0}],
+            )
+            body = json.dumps({"name": "1", "id": "the-new-client-id"}).encode("utf-8")
+            running.request(
+                "POST",
+                "/release",
+                body,
+                {"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"},
+            )
+            with self.assertRaises(ChannelError) as raised:
+                client.update("repo-c@latitude", "another-client-id")
+            self.assertEqual(str(raised.exception), "HTTP 400")
 
     def test_a_typed_line_answers_before_the_phone(self):
         read_fd, write_fd = os.pipe()

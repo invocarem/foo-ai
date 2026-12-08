@@ -22,7 +22,7 @@ from email.message import EmailMessage
 from pathlib import Path
 from unittest import mock
 
-from foo_ai.channel import ChannelServer, CommandQueue
+from foo_ai.channel import ChannelClient, ChannelError, ChannelServer, Clients, CommandQueue
 from foo_ai.client import ChatError, Client, Completion
 from foo_ai.config import (
     ConfigError,
@@ -1661,6 +1661,77 @@ class ChannelTests(unittest.TestCase):
         listed = self.service.presence()["clients"][0]
         self.assertEqual(listed["state"], "idle")
         self.assertEqual(listed["label"], f"{self.workspace.name}@{socket.gethostname()}")
+
+    def test_a_workspace_switch_keeps_the_name_and_moves_the_label(self):
+        name = self.join()
+        other = Path(self.tmp.name) / "second"
+        other.mkdir()
+        released = []
+        real = Clients.release
+
+        def spy(clients, slot, client_id):
+            released.append(slot)
+            return real(clients, slot, client_id)
+
+        with mock.patch.object(Clients, "release", spy):
+            result = self.hub.set_workspace(str(other))
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(released, [])
+        self.assertEqual(self.hub.state()["channel"]["name"], name)
+        label = f"{other.name}@{socket.gethostname()}"
+        self.assertTrue(
+            self.service.wait_for(
+                lambda: [
+                    client["label"] for client in self.service.presence()["clients"]
+                ]
+                == [label]
+            ),
+            self.service.presence(),
+        )
+        listed = self.service.presence()["clients"]
+        self.assertEqual([client["name"] for client in listed], [name])
+        self.assertEqual(listed[0]["state"], "idle")
+        new_id = (other / ".foo-ai" / "channel-id").read_text(encoding="utf-8").strip()
+        self.assertTrue(new_id)
+        self.assertEqual(self.hub.channel.id, new_id)
+        names = json.loads((Path(self.tmp.name) / "channel-names.json").read_text(encoding="utf-8"))
+        self.assertEqual(names.get(new_id), name)
+
+    def test_a_switch_after_a_restart_takes_a_name_again(self):
+        self.join()
+        other = Path(self.tmp.name) / "second"
+        other.mkdir()
+
+        def forgotten(client, label, client_id):
+            """What the real update does before the service refuses it."""
+            client.label = label
+            client.id = client_id
+            raise ChannelError("HTTP 400")
+
+        with mock.patch.object(ChannelClient, "update", forgotten):
+            result = self.hub.set_workspace(str(other))
+        self.assertTrue(result["ok"], result)
+        self.assertTrue(self.hub.state()["channel"]["connected"])
+        self.assertEqual(self.hub.channel.name, "2")
+        self.assertEqual(self.hub.channel.label, f"{other.name}@{socket.gethostname()}")
+
+    def test_a_switch_that_cannot_move_or_rejoin_leaves_the_channel_off(self):
+        self.join()
+        other = Path(self.tmp.name) / "second"
+        other.mkdir()
+        with mock.patch.object(
+            ChannelClient, "update", side_effect=ChannelError("HTTP 400")
+        ), mock.patch.object(ChannelClient, "connect", side_effect=ChannelError("no free name")):
+            result = self.hub.set_workspace(str(other))
+        self.assertTrue(result["ok"], result)
+        self.assertIsNone(self.hub.channel)
+        self.assertFalse(self.hub.state()["channel"]["connected"])
+        notices = [
+            event["text"]
+            for event in self.hub.events_after(0)["events"]
+            if event["kind"] == "notice"
+        ]
+        self.assertIn("channel failed: no free name", notices)
 
     def test_a_command_from_the_phone_runs_and_the_turn_is_posted(self):
         self.client.rounds.append(answer("Done."))

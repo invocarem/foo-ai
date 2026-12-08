@@ -949,6 +949,32 @@ class Hub:
         if runner is not None:
             runner.stop()
 
+    def _follow_workspace(self) -> None:
+        """Point a joined channel at the folder that is now open.
+
+        The name is kept and its owner and label move in one step, so the phone
+        never loses the session and the slot is never free for another program
+        to take. A service that has forgotten the name, as a restart leaves it,
+        is joined again the way a fresh launch joins. A failure to do either
+        leaves the channel off rather than half moved.
+        """
+        with self._lock:
+            client = self.channel
+        if client is None:
+            return
+        label = channel_label(self.workspace)
+        try:
+            name = client.update(label, channel_id(self.workspace))
+        except ChannelError:
+            try:
+                name = client.connect()
+            except ChannelError as exc:
+                detail = str(exc)
+                self.notice(f"channel failed: {detail}" if detail else "channel failed")
+                self.disconnect_channel()
+                return
+        self.notice(f"Channel {name} · {label}")
+
     def jobs(self, ident: str) -> dict:
         """``/jobs`` from the channel: the background commands, as the prompt prints them."""
         with self._lock:
@@ -1211,6 +1237,7 @@ class Hub:
         if note:
             self._emit("notice", note)
         self._emit("notice", f"Workspace {self.workspace}")
+        self._follow_workspace()
         return {"ok": True}
 
     def reset(self) -> dict:

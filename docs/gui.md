@@ -277,7 +277,9 @@ and returns that list from `GET /api/state` before the next request.
 Switching provider rebuilds the client and keeps the transcript. Switching
 workspace stops every background command, then rebuilds everything for that
 folder: its `.foo-ai.toml`, its skills, and its session file, and it writes
-that folder to the settings file, so the next launch opens it. Both are refused while a request runs. Saving a provider
+that folder to the settings file, so the next launch opens it. A joined channel
+keeps its name and takes that folder's id and label, so the phone follows the
+folder that is open. Both are refused while a request runs. Saving a provider
 writes the settings file and then switches to it, so it is refused in the same
 way.
 
@@ -322,6 +324,13 @@ request stays on the service until that request ends, and one taken in the
 moment a request started is held and run at the next idle turn. A command runs
 as if it had been typed, so the transcript shows it, the page shows the turn,
 and the exchange is posted back for the phone.
+
+A workspace switch moves the identity and keeps the name: the page sends the
+new folder's label and `.foo-ai/channel-id` to `POST /update`, so the slot is
+never free, the phone never loses the session, and that folder gets the name
+back on its next launch. A service that has forgotten the name, as a restart
+leaves it, is joined again with `POST /connect`; if that fails too, the channel
+is left and `channel failed: …` is written in the activity log.
 
 Presence follows the session: `busy` while a request runs, `waiting` while an
 approval bar or an `ask` question holds it, so the phone says `Foo needs you.`
