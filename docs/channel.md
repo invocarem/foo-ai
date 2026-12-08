@@ -105,7 +105,7 @@ scripts/run-channel-container.sh
 
 | Variable | Default | Role |
 | --- | --- | --- |
-| `CHANNEL_SLOTS` | `5` | how many names the service hands out |
+| `CHANNEL_SLOTS` | `10` | how many names the service hands out |
 | `CHANNEL_PORT` | `8832` | the port inside the container and on the host |
 | `CHANNEL_PUBLISH` | `0.0.0.0` | the host address the port is published on |
 | `CHANNEL_CONFIG_DIR` | `$HOME/.config/foo-ai` | mounted at `/data`, holding the queue and transcript |

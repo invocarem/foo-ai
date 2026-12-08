@@ -11,7 +11,7 @@
 #   CHANNEL_SLOTS=2 scripts/run-channel-container.sh
 #   CHANNEL_PUBLISH=100.81.36.38 scripts/run-channel-container.sh
 #
-# CHANNEL_SLOTS defaults to 5, CHANNEL_PORT to 8832, CHANNEL_PUBLISH to 0.0.0.0,
+# CHANNEL_SLOTS defaults to 10, CHANNEL_PORT to 8832, CHANNEL_PUBLISH to 0.0.0.0,
 # CHANNEL_CONFIG_DIR to $HOME/.config/foo-ai, CHANNEL_IMAGE and
 # CHANNEL_CONTAINER to foo-ai-channel. A CHANNEL_PUBLISH that is not 0.0.0.0
 # binds the host port on that address alone, so a tunnel has to name the same
@@ -24,7 +24,7 @@ cd "$root"
 image=${CHANNEL_IMAGE:-foo-ai-channel}
 name=${CHANNEL_CONTAINER:-foo-ai-channel}
 port=${CHANNEL_PORT:-8832}
-slots=${CHANNEL_SLOTS:-5}
+slots=${CHANNEL_SLOTS:-10}
 publish=${CHANNEL_PUBLISH:-0.0.0.0}
 config_dir=${CHANNEL_CONFIG_DIR:-"$HOME/.config/foo-ai"}
 

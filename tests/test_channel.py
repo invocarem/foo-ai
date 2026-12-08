@@ -151,6 +151,22 @@ class ClientsTests(unittest.TestCase):
         self.assertEqual(clients.report(), [])
         self.assertFalse(clients.update("1", "b", "repo-b@latitude"))
 
+    def test_ten_names_are_handed_out_in_order_and_the_eleventh_is_refused(self):
+        clients = Clients(slots=10)
+        names = [
+            clients.connect(f"c{number}", f"repo-{number}@latitude", 30)
+            for number in range(1, 11)
+        ]
+        self.assertEqual(names, [str(number) for number in range(1, 11)])
+        self.assertIsNone(clients.connect("c11", "repo-11@latitude", 30))
+        self.assertEqual(
+            [entry["name"] for entry in clients.report()],
+            [str(number) for number in range(1, 11)],
+        )
+        self.assertTrue(clients.release("10", "c10"))
+        self.assertEqual(clients.connect("c11", "repo-11@latitude", 30), "10")
+        self.assertIsNone(clients.connect("c10", "repo-10@latitude", 30))
+
     def test_a_waiting_name_is_reported_as_waiting(self):
         clients = Clients(slots=1)
         clients.note("1", "a", "waiting", 6)

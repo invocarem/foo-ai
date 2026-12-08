@@ -76,7 +76,7 @@ Node is needed for the window only; `python -m foo_ai.gui` runs without it. On L
 A small service can hold the next command for an interactive session and show the exchange on a phone. It does not run the agent: it holds text. The page posts a command, the console program at its `>` prompt takes it and runs it, and the turn is posted back, so the phone reads the answer. A one-shot run ignores the channel, and a command waits until the session is back at the prompt.
 
 ```sh
-scripts/run-channel-container.sh        # container, 0.0.0.0:8832, five names
+scripts/run-channel-container.sh        # container, 0.0.0.0:8832, ten names
 scripts/serve-channel.sh                # no Docker, 127.0.0.1:8832
 python -m foo_ai.channel --token TOKEN  # the bare service, 127.0.0.1:8765
 ```
