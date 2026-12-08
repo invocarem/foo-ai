@@ -372,6 +372,16 @@ The CLI asks only when standard input is a terminal. `--yes` does not answer it.
 No interactive user answered. This is a model-assumption fallback, not a user answer. Proceed with your best judgment, state the assumption you made, and prefer the safest reversible option when choices differ in risk.
 ```
 
+A session joined to a channel is the exception: the questions go to the service
+first, and the phone can answer them. The publish is `POST /ask`; the prompt then
+reads `Answer on the phone, or ` followed by the same sentence as below, so a
+typed line still answers the question the prompt is showing, and the first
+answer wins. A phone answer covers every question at once and prints
+`answered on the phone`. A pipe has no terminal to type at, so there only the
+phone answers, and the tool does not fall back to the sentence above. A publish
+the service refuses leaves the prompt as it was. The question is taken back when
+the answer is in, so the page stops drawing it. See [Channel](channel.md).
+
 On a terminal, print each question before reading its answer. A leading newline, `? `, the header, a newline, the question, a newline, then one option per line: two spaces, the 1-based number, `. `, the label, and when the description is non-empty, ` - ` and the description. Then the prompt, with no extra newline before it:
 
 | `multiSelect` | Prompt |

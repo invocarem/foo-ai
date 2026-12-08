@@ -2693,6 +2693,173 @@ class CliNotifyTests(unittest.TestCase):
         self.assertEqual(answers, [{"id": "q1", "selected": ["a"]}])
         self.assertEqual(marks, [True, False])
 
+    def test_asker_puts_the_question_on_the_channel_and_takes_the_phone_answer(self):
+        from foo_ai.cli import make_asker
+
+        class Channel:
+            def __init__(self, answer):
+                self.answer = answer
+                self.published = None
+                self.cleared = 0
+                self.marks = []
+                self.typed = []
+
+            def mark_waiting(self, waiting):
+                self.marks.append(waiting)
+
+            def publish_ask(self, questions):
+                self.published = questions
+                return True
+
+            def clear_ask(self):
+                self.cleared += 1
+
+            def wait_for_answer(self, wait=1, typed=True):
+                self.typed.append(typed)
+                return self.answer
+
+        questions = [
+            {
+                "id": "q1",
+                "header": "Library",
+                "question": "Which one?",
+                "options": [{"label": "a"}, {"label": "b"}],
+                "multiSelect": False,
+            }
+        ]
+        answers = [{"id": "q1", "selected": ["b"]}]
+        channel = Channel(("phone", answers))
+        stdout = io.StringIO()
+        with mock.patch("sys.stdin", self.Tty("")), mock.patch("sys.stdout", stdout):
+            found = make_asker(None, channel)(questions)
+        self.assertEqual(found, answers)
+        self.assertEqual(channel.published, questions)
+        self.assertEqual(channel.marks, [True, False])
+        self.assertEqual(channel.cleared, 1)
+        self.assertEqual(channel.typed, [True])
+        self.assertIn("Answer on the phone, or choose one [1-2]", stdout.getvalue())
+        self.assertIn("answered on the phone", stdout.getvalue())
+
+        dismissed = Channel(("phone", []))
+        with mock.patch("sys.stdin", self.Tty("")), mock.patch("sys.stdout", io.StringIO()):
+            self.assertEqual(make_asker(None, dismissed)(questions), [])
+
+    def test_asker_takes_a_typed_line_when_the_phone_stays_quiet(self):
+        from foo_ai.cli import make_asker
+
+        class Channel:
+            def __init__(self):
+                self.cleared = 0
+                self.typed = []
+
+            def mark_waiting(self, waiting):
+                return
+
+            def publish_ask(self, questions):
+                return True
+
+            def clear_ask(self):
+                self.cleared += 1
+
+            def wait_for_answer(self, wait=1, typed=True):
+                self.typed.append(typed)
+                return ("typed", "2")
+
+        channel = Channel()
+        questions = [
+            {
+                "id": "q1",
+                "header": "Library",
+                "question": "Which one?",
+                "options": [{"label": "a"}, {"label": "b"}],
+                "multiSelect": False,
+            }
+        ]
+        with mock.patch("sys.stdin", self.Tty("")), mock.patch("sys.stdout", io.StringIO()):
+            found = make_asker(None, channel)(questions)
+        self.assertEqual(found, [{"id": "q1", "selected": ["b"]}])
+        self.assertEqual(channel.cleared, 1)
+        self.assertEqual(channel.typed, [True])
+
+    def test_a_pipe_waits_on_the_phone_when_the_channel_is_on(self):
+        from foo_ai.cli import make_asker
+
+        class Channel:
+            def __init__(self, answer):
+                self.answer = answer
+                self.published = None
+                self.typed = []
+
+            def mark_waiting(self, waiting):
+                return
+
+            def publish_ask(self, questions):
+                self.published = questions
+                return True
+
+            def clear_ask(self):
+                return
+
+            def wait_for_answer(self, wait=1, typed=True):
+                self.typed.append(typed)
+                return self.answer
+
+        questions = [
+            {
+                "id": "q1",
+                "header": "Library",
+                "question": "Which one?",
+                "options": [{"label": "a"}, {"label": "b"}],
+                "multiSelect": False,
+            }
+        ]
+        answers = [{"id": "q1", "selected": ["a"]}]
+        channel = Channel(("phone", answers))
+        with mock.patch("sys.stdin", io.StringIO("")), mock.patch("sys.stdout", io.StringIO()):
+            found = make_asker(None, channel)(questions)
+        self.assertEqual(found, answers)
+        self.assertEqual(channel.published, questions)
+        self.assertEqual(channel.typed, [False])
+
+    def test_a_refused_publish_leaves_the_question_at_the_prompt(self):
+        from foo_ai.cli import make_asker
+
+        class Refused:
+            def __init__(self):
+                self.cleared = 0
+                self.typed = []
+
+            def mark_waiting(self, waiting):
+                return
+
+            def publish_ask(self, questions):
+                return False
+
+            def clear_ask(self):
+                self.cleared += 1
+
+            def wait_for_answer(self, wait=1, typed=True):
+                self.typed.append(typed)
+                return ("phone", [])
+
+        channel = Refused()
+        questions = [
+            {
+                "id": "q1",
+                "header": "Library",
+                "question": "Which one?",
+                "options": [{"label": "a"}, {"label": "b"}],
+                "multiSelect": False,
+            }
+        ]
+        with mock.patch("sys.stdin", self.Tty("1\n")), mock.patch("sys.stdout", io.StringIO()):
+            found = make_asker(None, channel)(questions)
+        self.assertEqual(found, [{"id": "q1", "selected": ["a"]}])
+        self.assertEqual(channel.cleared, 0)
+        self.assertEqual(channel.typed, [])
+        with mock.patch("sys.stdin", io.StringIO("")), mock.patch("sys.stdout", io.StringIO()):
+            self.assertIsNone(make_asker(None, channel)(questions))
+
     def test_one_shot_notifies_ready_and_error(self):
         from foo_ai.cli import _one_shot
 

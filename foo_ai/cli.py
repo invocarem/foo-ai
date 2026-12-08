@@ -318,15 +318,23 @@ def make_notifier(
 
 
 def make_asker(notifier: Notifier | None = None, channel: ChannelClient | None = None):
-    """The ask tool's reader. A pipe returns None so the model states an assumption."""
+    """The ask tool's reader. A pipe returns None so the model states an assumption.
+
+    A session joined to a channel puts its questions on the service too, so the
+    phone can answer them: a phone answer covers every question at once, and a
+    typed line still answers the one the prompt is showing.
+    """
 
     def ask(questions: list[dict]) -> list[dict] | None:
-        if not sys.stdin.isatty():
+        on_channel = _asks_on_channel(channel)
+        if not on_channel and not sys.stdin.isatty():
             return None
         if notifier is not None:
             notifier.question(questions)
         _mark_waiting(channel, True)
         try:
+            if on_channel:
+                return _ask_on_channel(questions, channel, sys.stdin, sys.stdout)
             return prompt_questions(questions, sys.stdin, sys.stdout)
         finally:
             _mark_waiting(channel, False)
@@ -334,11 +342,40 @@ def make_asker(notifier: Notifier | None = None, channel: ChannelClient | None =
     return ask
 
 
-def prompt_questions(questions: list[dict], stdin, stdout) -> list[dict]:
+def _asks_on_channel(channel: ChannelClient | None) -> bool:
+    """Whether this session can put its questions on a channel service."""
+    return channel is not None and getattr(channel, "publish_ask", None) is not None
+
+
+def _ask_on_channel(questions, channel, stdin, stdout) -> list[dict] | None:
+    """Publish the questions, then take the answer from the phone or from here.
+
+    A publish the service refuses leaves the prompt as it was, so a channel that
+    is down does not take the question away from the terminal. A session fed by
+    a pipe has no terminal to type at, so there the phone is the only answer.
+    The question is taken back either way, so the page stops showing it.
+    """
+    typed = stdin.isatty()
+    if not channel.publish_ask(questions):
+        return prompt_questions(questions, stdin, stdout) if typed else None
+    try:
+        return prompt_questions(
+            questions,
+            stdin,
+            stdout,
+            phone=lambda: channel.wait_for_answer(1, typed=typed),
+        )
+    finally:
+        channel.clear_ask()
+
+
+def prompt_questions(questions: list[dict], stdin, stdout, phone=None) -> list[dict]:
     """Print numbered choices and read one answer line per question.
 
-    EOF dismisses the whole batch and returns ``[]``. A blank line leaves that
-    question unanswered.
+    ``phone`` is the channel's reader, when the session is joined to a service:
+    an answer from the phone covers every question at once, and a typed line
+    still answers the one the prompt is showing. EOF dismisses the whole batch
+    and returns ``[]``. A blank line leaves that question unanswered.
     """
     answers: list[dict] = []
     for question in questions:
@@ -352,10 +389,27 @@ def prompt_questions(questions: list[dict], stdin, stdout) -> list[dict]:
             stdout.write(line + "\n")
         count = len(question["options"])
         prompt = _choice_prompt(count, question["multiSelect"])
-        stdout.write(prompt)
+        if phone is not None:
+            stdout.write("Answer on the phone, or " + prompt[0].lower() + prompt[1:])
+        else:
+            stdout.write(prompt)
         stdout.flush()
         while True:
-            line = stdin.readline()
+            if phone is None:
+                line = stdin.readline()
+            else:
+                kind, value = phone()
+                if kind == "phone":
+                    stdout.write("\nanswered on the phone\n")
+                    stdout.flush()
+                    return value
+                if kind == "eof":
+                    stdout.write("\n")
+                    stdout.flush()
+                    return []
+                if kind == "none":
+                    continue
+                line = value + "\n"
             if line == "":
                 stdout.write("\n")
                 stdout.flush()

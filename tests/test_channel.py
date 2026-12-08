@@ -19,6 +19,7 @@ from unittest import mock
 
 from foo_ai.channel import (
     MAX_TEXT,
+    Asks,
     ChannelClient,
     ChannelError,
     ChannelServer,
@@ -30,7 +31,7 @@ from foo_ai.channel import (
     make_channel,
     open_server,
 )
-from foo_ai.cli import _interactive, build_parser
+from foo_ai.cli import _interactive, build_parser, make_asker
 from foo_ai.config import load_channel_settings, save_channel_settings
 
 TOKEN = "a-token-of-sixteen"
@@ -209,6 +210,50 @@ class QueueTests(unittest.TestCase):
             self.assertEqual(path.read_text(encoding="utf-8"), "")
 
 
+class AsksTests(unittest.TestCase):
+    def test_a_question_comes_back_with_the_answer_the_phone_posted(self):
+        asks = Asks()
+        questions = [{"id": "q1", "header": "Library"}]
+        asks.put("1", questions)
+        self.assertEqual(asks.read("1"), {"questions": questions, "answers": None})
+        self.assertTrue(asks.answer("1", [{"id": "q1", "selected": ["a"]}]))
+        self.assertEqual(asks.read("1")["answers"], [{"id": "q1", "selected": ["a"]}])
+        self.assertEqual(asks.take("1", 0), [{"id": "q1", "selected": ["a"]}])
+        self.assertIsNone(asks.read("1"))
+        self.assertIsNone(asks.take("1", 0))
+
+    def test_an_answer_that_comes_later_wakes_the_take(self):
+        asks = Asks()
+        asks.put("1", [{"id": "q1"}])
+        found: dict[str, object] = {}
+
+        def take() -> None:
+            found["answers"] = asks.take("1", 5)
+
+        thread = threading.Thread(target=take, daemon=True)
+        thread.start()
+        time.sleep(0.1)
+        asks.answer("1", [])
+        thread.join(timeout=3)
+        self.assertEqual(found.get("answers"), [])
+
+    def test_a_name_with_no_question_has_nothing_to_read_or_answer(self):
+        asks = Asks()
+        asks.put("1", [{"id": "q1"}])
+        self.assertIsNone(asks.read("2"))
+        self.assertFalse(asks.answer("2", []))
+        self.assertIsNone(asks.take("2", 0))
+        asks.drop("1")
+        self.assertIsNone(asks.read("1"))
+
+    def test_a_new_question_replaces_the_one_that_was_there(self):
+        asks = Asks()
+        asks.put("1", [{"id": "q1"}])
+        asks.answer("1", [{"id": "q1", "selected": ["a"]}])
+        asks.put("1", [{"id": "q2"}])
+        self.assertEqual(asks.read("1"), {"questions": [{"id": "q2"}], "answers": None})
+
+
 class ServiceTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -237,6 +282,14 @@ class ServiceTests(unittest.TestCase):
         self.assertIn("Foo needs you.", page)
         self.assertIn("needs you", page)
         self.assertIn("Foo is not connected.", page)
+        self.assertIn('id="ask"', page)
+        self.assertIn("/ask?name=", page)
+        self.assertIn("/answer", page)
+        self.assertIn("renderAsk", page)
+        self.assertIn("Send answer", page)
+        self.assertIn("renderMarkdown", page)
+        self.assertIn("appendInline", page)
+        self.assertIn("separatorRow", page)
         self.assertNotIn('<p class="notice">Sent.</p>', page)
         status, body, _location = self.running.request("GET", "/?sent=1")
         self.assertIn('<p class="notice">Sent.</p>', body.decode("utf-8"))
@@ -609,6 +662,211 @@ class ServiceTests(unittest.TestCase):
             headers={"Authorization": f"Bearer {TOKEN}"},
         )
 
+    def _post_ask(self, questions, name="1", client_id="c1", token=TOKEN):
+        body = json.dumps({"name": name, "id": client_id, "questions": questions}).encode("utf-8")
+        return self.running.request(
+            "POST",
+            "/ask",
+            body,
+            {"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+        )
+
+    def _post_answer(self, answers, name="1", token=TOKEN):
+        body = json.dumps({"name": name, "answers": answers}).encode("utf-8")
+        return self.running.request(
+            "POST",
+            "/answer",
+            body,
+            {"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+        )
+
+    def _auth(self):
+        return {"Authorization": f"Bearer {TOKEN}"}
+
+    def test_the_page_reads_a_question_and_the_session_takes_the_answer(self):
+        questions = [
+            {
+                "id": "q1",
+                "header": "Library",
+                "question": "Which one?",
+                "options": [
+                    {"label": "requests", "description": "small"},
+                    {"label": "httpx", "description": ""},
+                ],
+                "multiSelect": False,
+            }
+        ]
+        status, body, _location = self._post_ask(questions)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {"ok": True})
+        status, body, _location = self.running.request("GET", "/ask?name=1", headers=self._auth())
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {"questions": questions, "answers": None})
+        answers = [{"id": "q1", "selected": ["httpx"]}]
+        status, body, _location = self._post_answer(answers)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {"ok": True})
+        status, body, _location = self.running.request(
+            "GET", "/ask?name=1", headers=self._auth()
+        )
+        self.assertEqual(json.loads(body), {"questions": questions, "answers": answers})
+        status, body, _location = self.running.request(
+            "GET", "/answer?name=1&wait=0", headers=self._auth()
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {"answers": answers})
+        status, body, _location = self.running.request("GET", "/ask?name=1", headers=self._auth())
+        self.assertEqual(status, 204)
+        self.assertEqual(body, b"")
+        status, body, _location = self.running.request(
+            "GET", "/answer?name=1&wait=0", headers=self._auth()
+        )
+        self.assertEqual(status, 204)
+
+    def test_an_empty_question_list_clears_the_question(self):
+        questions = [
+            {
+                "id": "q1",
+                "header": "Library",
+                "question": "Which one?",
+                "options": [{"label": "a", "description": ""}, {"label": "b", "description": ""}],
+                "multiSelect": False,
+            }
+        ]
+        self._post_ask(questions)
+        status, body, _location = self._post_ask([])
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {"ok": True})
+        status, body, _location = self.running.request("GET", "/ask?name=1", headers=self._auth())
+        self.assertEqual(status, 204)
+
+    def test_an_answer_waits_for_the_take_that_comes_later(self):
+        questions = [
+            {
+                "id": "q1",
+                "header": "Library",
+                "question": "Which one?",
+                "options": [{"label": "a", "description": ""}, {"label": "b", "description": ""}],
+                "multiSelect": False,
+            }
+        ]
+        self._post_ask(questions)
+        found: dict[str, object] = {}
+
+        def take() -> None:
+            status, body, _location = self.running.request(
+                "GET", "/answer?name=1&wait=5", headers=self._auth()
+            )
+            found["status"] = status
+            found["body"] = json.loads(body)
+
+        thread = threading.Thread(target=take)
+        thread.start()
+        time.sleep(0.1)
+        self._post_answer([{"id": "q1", "selected": ["a"]}])
+        thread.join(timeout=5)
+        self.assertEqual(found.get("status"), 200)
+        self.assertEqual(found.get("body"), {"answers": [{"id": "q1", "selected": ["a"]}]})
+
+    def test_a_question_and_an_answer_are_refused_without_the_token_or_a_slot(self):
+        questions = [
+            {
+                "id": "q1",
+                "header": "Library",
+                "question": "Which one?",
+                "options": [{"label": "a", "description": ""}, {"label": "b", "description": ""}],
+                "multiSelect": False,
+            }
+        ]
+        status, body, _location = self._post_ask(questions, token="a-wrong-token-here")
+        self.assertEqual(status, 401)
+        self.assertEqual(json.loads(body), {"error": "unauthorized"})
+        status, body, _location = self.running.request(
+            "GET", "/ask?name=1", headers={"Authorization": "Bearer nope-nope-nope"}
+        )
+        self.assertEqual(status, 401)
+        status, body, _location = self._post_ask(questions, name="9")
+        self.assertEqual(status, 400)
+        self.assertEqual(json.loads(body), {"error": "name must be a slot"})
+        status, body, _location = self._post_answer([], name="9")
+        self.assertEqual(status, 400)
+        status, body, _location = self.running.request(
+            "GET", "/answer?name=1&wait=99", headers=self._auth()
+        )
+        self.assertEqual(status, 400)
+        self.assertEqual(json.loads(body), {"error": "wait must be an integer from 0 to 25"})
+
+    def test_a_bad_question_body_is_refused(self):
+        status, body, _location = self._post_ask("not a list")
+        self.assertEqual(status, 400)
+        self.assertEqual(
+            json.loads(body), {"error": "questions must be a list of at most 3 objects"}
+        )
+        status, body, _location = self._post_ask([{"id": "q1"}])
+        self.assertEqual(status, 400)
+        self.assertEqual(json.loads(body), {"error": "each question needs a header and a question"})
+        status, body, _location = self._post_ask(
+            [
+                {
+                    "id": "q1",
+                    "header": "Library",
+                    "question": "Which one?",
+                    "options": [],
+                    "multiSelect": False,
+                }
+            ]
+        )
+        self.assertEqual(status, 400)
+        self.assertEqual(json.loads(body), {"error": "each question needs 1 to 4 options"})
+        status, body, _location = self._post_answer("not a list")
+        self.assertEqual(status, 400)
+        self.assertEqual(json.loads(body), {"error": "answers must be a list"})
+        status, body, _location = self._post_answer([{"id": 1, "selected": []}])
+        self.assertEqual(status, 400)
+        self.assertEqual(json.loads(body), {"error": "each answer needs an id and a selected list"})
+
+    def test_an_answer_with_no_question_is_refused(self):
+        status, body, _location = self._post_answer([])
+        self.assertEqual(status, 409)
+        self.assertEqual(json.loads(body), {"error": "no question is waiting"})
+
+    def test_a_name_that_is_taken_keeps_another_client_from_asking(self):
+        questions = [
+            {
+                "id": "q1",
+                "header": "Library",
+                "question": "Which one?",
+                "options": [{"label": "a", "description": ""}, {"label": "b", "description": ""}],
+                "multiSelect": False,
+            }
+        ]
+        self._post_ask(questions, client_id="c1")
+        status, body, _location = self._post_ask(questions, client_id="c2")
+        self.assertEqual(status, 409)
+        self.assertEqual(json.loads(body), {"error": "name is held by another client"})
+
+    def test_releasing_a_name_drops_its_question(self):
+        questions = [
+            {
+                "id": "q1",
+                "header": "Library",
+                "question": "Which one?",
+                "options": [{"label": "a", "description": ""}, {"label": "b", "description": ""}],
+                "multiSelect": False,
+            }
+        ]
+        self._post_ask(questions, client_id="c1")
+        body = json.dumps({"name": "1", "id": "c1"}).encode("utf-8")
+        status, _payload, _location = self.running.request(
+            "POST",
+            "/release",
+            body,
+            {"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"},
+        )
+        self.assertEqual(status, 200)
+        status, body, _location = self.running.request("GET", "/ask?name=1", headers=self._auth())
+        self.assertEqual(status, 204)
+
     def test_an_unknown_path_is_not_found(self):
         status, body, _location = self.running.request("GET", "/queue")
         self.assertEqual(status, 404)
@@ -750,6 +1008,126 @@ class ClientTests(unittest.TestCase):
             self.assertEqual(
                 stderr.getvalue(), "channel name: 1\nchannel failed: no free name\n"
             )
+
+    def test_publish_ask_and_take_answers_round_trip(self):
+        with tempfile.TemporaryDirectory() as directory:
+            running = Running(Path(directory) / "channel.jsonl")
+            self.addCleanup(running.close)
+            with mock.patch("sys.stderr", io.StringIO()):
+                client = make_channel(f"http://127.0.0.1:{running.port}", TOKEN, "repo-a@latitude")
+            questions = [
+                {
+                    "id": "q1",
+                    "header": "Library",
+                    "question": "Which one?",
+                    "options": [{"label": "a", "description": ""}, {"label": "b", "description": ""}],
+                    "multiSelect": False,
+                }
+            ]
+            self.assertTrue(client.publish_ask(questions))
+            status, body, _location = running.request(
+                "GET", "/ask?name=1", headers={"Authorization": f"Bearer {TOKEN}"}
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(body), {"questions": questions, "answers": None})
+            self.assertIsNone(client.take_answers(0))
+            answers = [{"id": "q1", "selected": ["b"]}]
+            body = json.dumps({"name": "1", "answers": answers}).encode("utf-8")
+            running.request(
+                "POST",
+                "/answer",
+                body,
+                {"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"},
+            )
+            self.assertEqual(client.take_answers(0), answers)
+            self.assertIsNone(client.take_answers(0))
+            self.assertTrue(client.publish_ask(questions))
+            client.clear_ask()
+            status, body, _location = running.request(
+                "GET", "/ask?name=1", headers={"Authorization": f"Bearer {TOKEN}"}
+            )
+            self.assertEqual(status, 204)
+
+    def test_wait_for_answer_takes_the_phone_answer_before_a_typed_line(self):
+        with tempfile.TemporaryDirectory() as directory:
+            running = Running(Path(directory) / "channel.jsonl")
+            self.addCleanup(running.close)
+            with mock.patch("sys.stderr", io.StringIO()):
+                client = make_channel(f"http://127.0.0.1:{running.port}", TOKEN, "repo-a@latitude")
+            questions = [
+                {
+                    "id": "q1",
+                    "header": "Library",
+                    "question": "Which one?",
+                    "options": [{"label": "a", "description": ""}, {"label": "b", "description": ""}],
+                    "multiSelect": False,
+                }
+            ]
+            self.assertTrue(client.publish_ask(questions))
+            answers = [{"id": "q1", "selected": ["a"]}]
+            body = json.dumps({"name": "1", "answers": answers}).encode("utf-8")
+            running.request(
+                "POST",
+                "/answer",
+                body,
+                {"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"},
+            )
+            self.assertEqual(client.wait_for_answer(0, typed=False), ("phone", answers))
+            self.assertIsNone(client.take_answers(0))
+
+    def test_a_typed_line_answers_before_the_phone(self):
+        read_fd, write_fd = os.pipe()
+        stdin = os.fdopen(read_fd, "r", encoding="utf-8")
+        stdin.isatty = lambda: True
+        self.addCleanup(stdin.close)
+        self.addCleanup(lambda: os.close(write_fd))
+
+        class Scripted(ChannelClient):
+            def __init__(self):
+                super().__init__("http://127.0.0.1:9", TOKEN)
+                self.started = threading.Event()
+                self.release = threading.Event()
+
+            def take_answers(self, wait: int = 1):
+                self.started.set()
+                self.release.wait(2)
+                return None
+
+        client = Scripted()
+        found: dict[str, object] = {}
+
+        def wait() -> None:
+            with mock.patch("sys.stdin", stdin):
+                found["answer"] = client.wait_for_answer(0, typed=True)
+
+        thread = threading.Thread(target=wait)
+        thread.start()
+        self.assertTrue(client.started.wait(2))
+        os.write(write_fd, b"2\n")
+        time.sleep(0.1)
+        client.release.set()
+        thread.join(3)
+        self.assertEqual(found.get("answer"), ("typed", "2"))
+
+    def test_the_end_of_a_terminal_ends_the_question(self):
+        read_fd, write_fd = os.pipe()
+        os.close(write_fd)
+        stdin = os.fdopen(read_fd, "r", encoding="utf-8")
+        stdin.isatty = lambda: True
+        self.addCleanup(stdin.close)
+        with tempfile.TemporaryDirectory() as directory:
+            running = Running(Path(directory) / "channel.jsonl")
+            self.addCleanup(running.close)
+            with mock.patch("sys.stderr", io.StringIO()):
+                client = make_channel(f"http://127.0.0.1:{running.port}", TOKEN, "repo-a@latitude")
+            with mock.patch("sys.stdin", stdin):
+                found = ("none", None)
+                for _attempt in range(50):
+                    found = client.wait_for_answer(0, typed=True)
+                    if found[0] == "eof":
+                        break
+                    time.sleep(0.02)
+        self.assertEqual(found, ("eof", None))
 
     def test_mark_waiting_says_so_until_the_turn_moves_on(self):
         client = ChannelClient("http://127.0.0.1:9", TOKEN, name="1")
@@ -959,6 +1337,46 @@ class CliTests(unittest.TestCase):
                 load_channel_settings(path),
                 {"url": "http://127.0.0.1:8832", "token": ""},
             )
+
+    def test_the_asker_takes_the_answer_the_phone_posts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            running = Running(Path(directory) / "channel.jsonl")
+            self.addCleanup(running.close)
+            with mock.patch("sys.stderr", io.StringIO()):
+                client = make_channel(f"http://127.0.0.1:{running.port}", TOKEN, "repo-a@latitude")
+            questions = [
+                {
+                    "id": "q1",
+                    "header": "Library",
+                    "question": "Which one?",
+                    "options": [{"label": "a", "description": ""}, {"label": "b", "description": ""}],
+                    "multiSelect": False,
+                }
+            ]
+            answers = [{"id": "q1", "selected": ["b"]}]
+
+            def phone() -> None:
+                time.sleep(0.2)
+                running.request(
+                    "POST",
+                    "/answer",
+                    json.dumps({"name": "1", "answers": answers}).encode("utf-8"),
+                    {
+                        "Authorization": f"Bearer {TOKEN}",
+                        "Content-Type": "application/json",
+                    },
+                )
+
+            thread = threading.Thread(target=phone, daemon=True)
+            with mock.patch("sys.stdin", io.StringIO("")), mock.patch("sys.stdout", io.StringIO()):
+                thread.start()
+                found = make_asker(None, client)(questions)
+                thread.join(timeout=3)
+            self.assertEqual(found, answers)
+            status, _body, _location = running.request(
+                "GET", "/ask?name=1", headers={"Authorization": f"Bearer {TOKEN}"}
+            )
+            self.assertEqual(status, 204)
 
     def test_interactive_runs_a_channel_line_and_exit(self):
         class FakeAgent:

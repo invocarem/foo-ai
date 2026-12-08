@@ -11,7 +11,9 @@ The service does not run the agent. It holds text. Three programs meet there.
 The page is one client: Send posts a command to the service and does not run
 the agent. The console program is the other client: it takes that command when
 it is at the `>` prompt, runs it, and posts the turn back. The desktop page can
-be a client in the same way, taking the command while it is idle. The page reads
+be a client in the same way, taking the command while it is idle. A question
+from the `ask` tool is held the same way, so the answer can come from the phone
+instead of the terminal. The page reads
 the service to show whether the console program is waiting, working, or not
 connected. The interactive session is what executes a line, so that process
 has to be left running. A one-shot `foo-ai "do the thing"` ignores the channel
@@ -260,6 +262,26 @@ the lines addressed to nobody. With `any client` selected the line speaks for
 the anonymous client, so it says `Foo is not connected.` unless a program
 without a name is connected.
 
+A question from the `ask` tool opens a card, `id="ask"`, above the form. It
+holds one block per question: the header, the question, the options with their
+descriptions, and a line for your own answer. `Send answer` posts the picks and
+`Dismiss` posts none, which tells the model to decide nothing and wait. A
+single-choice question takes one radio button and `pick any` takes checkboxes;
+a line you type replaces the pick there and is added to the checks. A question
+the phone has answered, and the session has not taken yet, reads `Answered.
+Waiting for Foo to take it.`, and the card goes when the session takes it or
+asks something else. The card is redrawn only when the questions change, and
+not while one of its fields has focus, so a poll cannot wipe a half-typed
+answer.
+
+An assistant line is drawn as markdown: headings, bullet and numbered lists,
+tables, fenced code, quotes, and a rule, with `**bold**`, `*italic*`, `~~struck~~`,
+`` `code` ``, and `[text](url)` inside them. A table scrolls sideways when it is
+wider than the phone. Only `http`, `https`, and `mailto` links are made, and the
+text is added to the page as text rather than as HTML, so an answer that holds
+`<script>` shows that word and runs nothing. A user line and an error line stay
+plain.
+
 A send from the page script shows `Sent.` above the form. That sentence means
 the service stored the command. It does not mean the console program has
 taken it.
@@ -355,6 +377,37 @@ name the page shows after the service restarts. Success is `200` and
 or post replaces it. A name that is neither empty nor a slot of this service
 answers `400` and `{"error": "name must be a slot"}`.
 
+`POST /ask` publishes the question a session is blocked on. The body is JSON,
+`{"name": "1", "id": "<client id>", "questions": [...]}`, and the bearer token
+is required. Each question is an object with `id`, `header`, `question`,
+`options`, and `multiSelect`; `options` is one to four objects with a `label`
+and an optional `description`, and there are at most three questions. `name` and
+`id` follow the rules of `POST /presence`, and the post notes the name as
+`waiting`, so the page says `Foo needs you.` while the turn waits. An empty
+`questions` list says nothing is waiting any more and drops the question.
+Success is `200` and `{"ok": true}`.
+
+`GET /ask?name=1` is what the page draws. The bearer token is required. Before
+the phone answers the body is `{"questions": [...], "answers": null}`; after, it
+is the same questions with `{"id": "q1", "selected": ["httpx"]}` in `answers`. A
+name with no question answers `204` and an empty body. The read does not take
+the question, so a poll cannot steal it from the session.
+
+`POST /answer` is the phone's answer. The body is JSON,
+`{"name": "1", "answers": [{"id": "q1", "selected": ["httpx"]}]}`, and the bearer
+token is required. An empty `answers` list is a dismissal. A name with no
+question answers `409` and `{"error": "no question is waiting"}`. Success is
+`200` and `{"ok": true}`. A second answer replaces the first, because the
+session has not taken it yet.
+
+`GET /answer?name=1&wait=N` is the session taking the answer. The bearer token
+is required, and `wait` follows the same rule as `GET /next`: a missing value is
+25, and the value must be an integer from 0 to 25. The answer is
+`{"answers": [...]}`, and taking it removes the question, so the page's card
+goes. A wait that ends with nothing answers `204` and an empty body. The
+question is held in memory, so a service restart drops it, and `POST /release`
+drops it with the name.
+
 Any other path answers `404` and `{"error": "not found"}`.
 
 | Failure | Status | Body |
@@ -379,6 +432,14 @@ Any other path answers `404` and `{"error": "not found"}`.
 | `label` that is not a string | 400 | `{"error": "label must be a string"}` |
 | `POST /connect` with every name held | 409 | `{"error": "no free name"}` |
 | `POST /release` of a name that is not held | 400 | `{"error": "name is not connected"}` |
+| `questions` that is not a list, or more than three | 400 | `{"error": "questions must be a list of at most 3 objects"}` |
+| A question that is not an object, or has no `id` | 400 | `{"error": "each question needs an id"}` |
+| A question with no `header` or no `question` | 400 | `{"error": "each question needs a header and a question"}` |
+| A question with no option, or more than four | 400 | `{"error": "each question needs 1 to 4 options"}` |
+| An option with no `label` | 400 | `{"error": "each option needs a label"}` |
+| `answers` that is not a list | 400 | `{"error": "answers must be a list"}` |
+| An answer that is not an id and a `selected` list | 400 | `{"error": "each answer needs an id and a selected list"}` |
+| `POST /answer` for a name with no question | 409 | `{"error": "no question is waiting"}` |
 
 A form failure uses the same sentence in the page, with the status from the
 table. A JSON failure is `Content-Type: application/json`. The token is
@@ -444,6 +505,18 @@ When the program is about to show an approval bar or an `ask` question, it posts
 blocked. The answer returns the state to `busy`. A turn that waits for a typed
 line is not `waiting`; that is `idle`.
 
+An `ask` question goes to the service as well as to the terminal. The program
+publishes it with `POST /ask`, prints the same numbered choices, and adds
+`Answer on the phone, or ` before the prompt. The first answer wins: a phone
+answer covers every question at once and prints `answered on the phone`, and a
+typed line answers the question the prompt is showing, as it always has. The
+program then clears the question with `POST /ask` and an empty list, so the
+page's card goes, and no card is left behind when the terminal answered.
+A publish the service refuses leaves the prompt as it was, so a service that is
+down does not take the question away from the terminal. A session fed by a pipe
+has no terminal to type at, so there the phone is the only answer, and the tool
+does not fall back to the assumption sentence. See [Tools](tools.md).
+
 When the session ends — `/exit`, end of file on a terminal, or Ctrl-C at the
 prompt — the program calls `POST /release` once, so the name is free at once. A
 release that fails prints the same `channel failed:` line and does not change
@@ -505,6 +578,10 @@ the page, so the transcript shows it and the turn is posted back.
 Presence follows the session: `busy` while a request runs, `waiting` while an
 approval bar or an `ask` question holds it, and `idle` when nothing runs, so the
 phone says `Foo needs you.` for that name while the page waits for an answer.
+The page's own `ask` sheet is where its question is answered: a desktop session
+does not publish its questions to the service, so the phone's card is the
+console program's. A command sent from the phone to a desktop session that is
+blocked on a question waits on the service until the sheet is answered.
 `/reset`, `/jobs`, `/stop`, a loaded skill, and `/exit` work as they do at the
 prompt; `/exit` leaves the channel and leaves the desktop running, because the
 page has no prompt to quit.

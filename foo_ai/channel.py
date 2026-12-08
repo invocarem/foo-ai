@@ -2,7 +2,10 @@
 
 The service listens on one port and stores each command in a JSONL file. The
 phone page is ``GET /``. The console program takes one line with ``GET /next``
-when it is back at the prompt. The service does not run the agent.
+when it is back at the prompt. An ``ask`` question is held in memory beside the
+queue: the session publishes it with ``POST /ask``, the page draws it from
+``GET /ask``, the phone answers with ``POST /answer``, and the session takes the
+answer with ``GET /answer``. The service does not run the agent.
 """
 
 from __future__ import annotations
@@ -37,6 +40,8 @@ MAX_BODY = 65536
 MAX_WAIT = 25
 DEFAULT_WAIT = 25
 MAX_LOG = 200
+MAX_QUESTIONS = 3
+MAX_OPTIONS = 4
 MAX_LABEL = 64
 MAX_NAME = 32
 MAX_ID = 64
@@ -47,8 +52,7 @@ _ROLES = {"user", "assistant", "error"}
 _PRESENCE = {"idle", "busy", "waiting"}
 _LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 
-_PAGE = """\
-<!DOCTYPE html>
+_PAGE = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -155,18 +159,59 @@ _PAGE = """\
   #log:not(:empty) + #empty { display: none; }
   article { max-width: 85%; display: flex; flex-direction: column; gap: 0.2rem; }
   article.user { margin-left: auto; align-items: flex-end; }
-  article span { font-size: 0.75rem; color: var(--muted); }
-  article p {
+  article > span { font-size: 0.75rem; color: var(--muted); }
+  article .body {
     margin: 0;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     padding: 0.65rem 0.85rem;
     border-radius: 1.1rem;
   }
-  article.user p { background: var(--user); color: var(--user-ink); border-bottom-right-radius: 0.35rem; }
-  article.assistant p { background: var(--bot); color: var(--bot-ink); border-bottom-left-radius: 0.35rem; }
+  article.user .body { background: var(--user); color: var(--user-ink); border-bottom-right-radius: 0.35rem; }
+  article.assistant .body { background: var(--bot); color: var(--bot-ink); border-bottom-left-radius: 0.35rem; white-space: normal; }
   article.error { max-width: 100%; }
-  article.error p { background: var(--error); color: var(--error-ink); }
+  article.error .body { background: var(--error); color: var(--error-ink); }
+  .body > :first-child { margin-top: 0; }
+  .body > :last-child { margin-bottom: 0; }
+  .body p { margin: 0 0 0.55rem; }
+  .body h1, .body h2, .body h3, .body h4, .body h5, .body h6 { margin: 0.7rem 0 0.35rem; line-height: 1.25; }
+  .body h1 { font-size: 1.15rem; }
+  .body h2 { font-size: 1.1rem; }
+  .body h3 { font-size: 1.02rem; }
+  .body h4, .body h5, .body h6 { font-size: 0.95rem; color: var(--muted); }
+  .body ul, .body ol { margin: 0 0 0.55rem; padding-left: 1.35rem; }
+  .body li { margin: 0.15rem 0; }
+  .body code { font: 0.85em ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--line); border-radius: 0.35rem; padding: 0.05rem 0.3rem; }
+  .body pre { margin: 0 0 0.55rem; padding: 0.6rem 0.7rem; background: var(--line); border-radius: 0.6rem; overflow-x: auto; }
+  .body pre code { background: none; padding: 0; font-size: 0.82rem; line-height: 1.35; }
+  .body blockquote { margin: 0 0 0.55rem; padding: 0.1rem 0 0.1rem 0.7rem; border-left: 3px solid var(--line); color: var(--muted); }
+  .body hr { border: 0; border-top: 1px solid var(--line); margin: 0.7rem 0; }
+  .body .scroll { overflow-x: auto; margin: 0 0 0.55rem; }
+  .body table { border-collapse: collapse; font-size: 0.85rem; min-width: 100%; }
+  .body th, .body td { border: 1px solid var(--line); padding: 0.3rem 0.5rem; text-align: left; vertical-align: top; }
+  .body th { background: var(--line); font-weight: 600; }
+  .body a { color: inherit; }
+  #ask {
+    margin: 0 1rem 0.6rem;
+    padding: 0.7rem 0.85rem;
+    border: 1px solid var(--line);
+    border-radius: 1rem;
+    background: var(--bot);
+  }
+  #ask[hidden] { display: none; }
+  #ask .ask-head { margin: 0 0 0.4rem; font-size: 0.8rem; font-weight: 650; color: #8e44ad; }
+  #ask .ask-done { margin: 0; color: var(--muted); }
+  #ask .ask-question + .ask-question { margin-top: 0.7rem; }
+  #ask .ask-header { margin: 0; font-size: 0.75rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+  #ask .ask-text { margin: 0.15rem 0 0.45rem; }
+  #ask .ask-options { display: flex; flex-direction: column; gap: 0.35rem; }
+  #ask label { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.4rem; padding: 0.45rem 0.6rem; border: 1px solid var(--line); border-radius: 0.7rem; }
+  #ask label input { width: auto; margin: 0; }
+  #ask .ask-desc { flex-basis: 100%; color: var(--muted); font-size: 0.8rem; }
+  #ask .ask-own { margin-top: 0.45rem; }
+  #ask .ask-actions { display: flex; gap: 0.5rem; margin-top: 0.6rem; }
+  #ask .ask-actions button { font: inherit; border: 0; border-radius: 999px; padding: 0.55rem 0.9rem; background: var(--ink); color: var(--bg); }
+  #ask .ask-actions #ask-dismiss { background: transparent; color: var(--muted); border: 1px solid var(--line); }
   .notice { margin: 0; padding: 0.55rem 1rem 0; color: var(--muted); }
   form { padding: 0.75rem 1rem 0.9rem; }
   .token label span { display: block; margin-bottom: 0.25rem; color: var(--muted); font-size: 0.8rem; }
@@ -199,6 +244,7 @@ _PAGE = """\
 <div id="log"></div>
 <p id="empty">Lines from the session show up here.</p>
 {notice}
+<section id="ask" hidden></section>
 <form method="post" action="/">
 <div class="token">
 <label><span>Token</span><input name="token" type="password" autocomplete="current-password"></label>
@@ -267,6 +313,7 @@ function renderTargets(list) {
   if (keep !== selected) {
     selected = keep;
     log.textContent = "";
+    hideAsk();
     since = 0;
   }
 }
@@ -290,6 +337,231 @@ function fit() {
   commandInput.style.height = "auto";
   commandInput.style.height = Math.min(commandInput.scrollHeight, 128) + "px";
 }
+function element(tag, text) {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+function inlineNode(token) {
+  if (token[0] === "`") return element("code", token.slice(1, -1));
+  if (token.startsWith("**")) return element("strong", token.slice(2, -2));
+  if (token.startsWith("__")) return element("strong", token.slice(2, -2));
+  if (token.startsWith("~~")) return element("del", token.slice(2, -2));
+  if (token[0] === "[") {
+    const cut = token.indexOf("](");
+    const text = token.slice(1, cut);
+    const url = token.slice(cut + 2, -1);
+    if (!/^(https?:\/\/|mailto:)/i.test(url)) return document.createTextNode(token);
+    const link = element("a", text);
+    link.href = url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    return link;
+  }
+  return element("em", token.slice(1, -1));
+}
+function appendInline(text, parent) {
+  const pattern = /(\*\*[^*]+\*\*|__[^_]+__|\*[^*]+\*|_[^_]+_|`[^`]+`|~~[^~]+~~|\[[^\]]*\]\([^)\s]+\))/g;
+  let at = 0;
+  for (const found of text.matchAll(pattern)) {
+    const before = found.index > 0 ? text[found.index - 1] : "";
+    if (found[0][0] === "_" && /\w/.test(before)) continue;
+    if (found.index > at) parent.append(document.createTextNode(text.slice(at, found.index)));
+    parent.append(inlineNode(found[0]));
+    at = found.index + found[0].length;
+  }
+  if (at < text.length) parent.append(document.createTextNode(text.slice(at)));
+}
+function tableCells(line) {
+  const text = line.trim().replace(/^\|/, "").replace(/\|$/, "");
+  const cells = [];
+  let cell = "";
+  let code = false;
+  let escaped = false;
+  for (const char of text) {
+    if (escaped) {
+      cell += char;
+      escaped = false;
+      continue;
+    }
+    if (char === "\\") {
+      escaped = true;
+      continue;
+    }
+    if (char === "`") code = !code;
+    if (char === "|" && !code) {
+      cells.push(cell.trim());
+      cell = "";
+      continue;
+    }
+    cell += char;
+  }
+  cells.push(cell.trim());
+  return cells;
+}
+function separatorRow(line) {
+  if (!line.includes("-")) return false;
+  const cells = tableCells(line);
+  return cells.length > 0 && cells.every((cell) => /^:?-+:?$/.test(cell));
+}
+function cellAlign(cell) {
+  const left = cell.startsWith(":");
+  const right = cell.endsWith(":");
+  if (left && right) return "center";
+  if (right) return "right";
+  if (left) return "left";
+  return "";
+}
+function appendTable(header, aligns, rows, parent) {
+  const wrap = element("div");
+  wrap.className = "scroll";
+  const table = element("table");
+  const head = element("thead");
+  const headRow = element("tr");
+  header.forEach((cell, index) => {
+    const th = element("th");
+    if (aligns[index]) th.style.textAlign = aligns[index];
+    appendInline(cell, th);
+    headRow.append(th);
+  });
+  head.append(headRow);
+  table.append(head);
+  if (rows.length) {
+    const body = element("tbody");
+    for (const row of rows) {
+      const tr = element("tr");
+      header.forEach((cell, index) => {
+        const td = element("td");
+        if (aligns[index]) td.style.textAlign = aligns[index];
+        appendInline(row[index] || "", td);
+        tr.append(td);
+      });
+      body.append(tr);
+    }
+    table.append(body);
+  }
+  wrap.append(table);
+  parent.append(wrap);
+}
+function renderMarkdown(text, parent) {
+  const lines = text.replace(/\r\n?/g, "\n").split("\n");
+  let index = 0;
+  let paragraph = [];
+  const flush = () => {
+    if (!paragraph.length) return;
+    const node = element("p");
+    paragraph.forEach((line, at) => {
+      if (at) node.append(element("br"));
+      appendInline(line, node);
+    });
+    parent.append(node);
+    paragraph = [];
+  };
+  while (index < lines.length) {
+    const line = lines[index];
+    const trimmed = line.trim();
+    if (trimmed === "") {
+      flush();
+      index += 1;
+      continue;
+    }
+    if (trimmed.startsWith("```")) {
+      flush();
+      const block = [];
+      index += 1;
+      while (index < lines.length && !lines[index].trim().startsWith("```")) {
+        block.push(lines[index]);
+        index += 1;
+      }
+      index += 1;
+      const pre = element("pre");
+      pre.append(element("code", block.join("\n")));
+      parent.append(pre);
+      continue;
+    }
+    const heading = /^(#{1,6})\s+(.*)$/.exec(trimmed);
+    if (heading) {
+      flush();
+      const node = element("h" + heading[1].length);
+      appendInline(heading[2], node);
+      parent.append(node);
+      index += 1;
+      continue;
+    }
+    if (/^(?:-\s*){3,}$|^(?:\*\s*){3,}$|^(?:_\s*){3,}$/.test(trimmed)) {
+      flush();
+      parent.append(element("hr"));
+      index += 1;
+      continue;
+    }
+    if (trimmed.includes("|") && index + 1 < lines.length && separatorRow(lines[index + 1])) {
+      flush();
+      const header = tableCells(trimmed);
+      const aligns = tableCells(lines[index + 1]).map(cellAlign);
+      const rows = [];
+      index += 2;
+      while (index < lines.length && lines[index].includes("|") && lines[index].trim() !== "") {
+        rows.push(tableCells(lines[index]));
+        index += 1;
+      }
+      appendTable(header, aligns, rows, parent);
+      continue;
+    }
+    const bullet = /^[-*+]\s+(.*)$/.exec(trimmed);
+    if (bullet) {
+      flush();
+      const list = element("ul");
+      while (index < lines.length) {
+        const item = /^[-*+]\s+(.*)$/.exec(lines[index].trim());
+        if (!item) break;
+        const entry = element("li");
+        appendInline(item[1], entry);
+        list.append(entry);
+        index += 1;
+      }
+      parent.append(list);
+      continue;
+    }
+    const numbered = /^\d{1,9}[.)]\s+(.*)$/.exec(trimmed);
+    if (numbered) {
+      flush();
+      const list = element("ol");
+      while (index < lines.length) {
+        const item = /^\d{1,9}[.)]\s+(.*)$/.exec(lines[index].trim());
+        if (!item) break;
+        const entry = element("li");
+        appendInline(item[1], entry);
+        list.append(entry);
+        index += 1;
+      }
+      parent.append(list);
+      continue;
+    }
+    const quote = /^>\s?(.*)$/.exec(trimmed);
+    if (quote) {
+      flush();
+      const quoted = [];
+      while (index < lines.length) {
+        const item = /^>\s?(.*)$/.exec(lines[index].trim());
+        if (!item) break;
+        quoted.push(item[1]);
+        index += 1;
+      }
+      const block = element("blockquote");
+      const node = element("p");
+      quoted.forEach((text, at) => {
+        if (at) node.append(element("br"));
+        appendInline(text, node);
+      });
+      block.append(node);
+      parent.append(block);
+      continue;
+    }
+    paragraph.push(trimmed);
+    index += 1;
+  }
+  flush();
+}
 function addEntry(entry) {
   since = entry.id;
   if ((entry.name || "") !== selected) return;
@@ -297,17 +569,162 @@ function addEntry(entry) {
   row.className = entry.role;
   const who = document.createElement("span");
   who.textContent = entry.role === "user" ? "You" : entry.role === "error" ? "Error" : "Foo";
-  const body = document.createElement("p");
-  body.textContent = entry.text;
+  const body = document.createElement("div");
+  body.className = "body";
+  if (entry.role === "assistant") renderMarkdown(entry.text, body);
+  else body.textContent = entry.text;
   row.append(who, body);
   log.appendChild(row);
   log.scrollTop = log.scrollHeight;
+}
+const askBox = document.querySelector("#ask");
+let askShown = "";
+function hideAsk() {
+  if (askBox.hidden && askShown === "") return;
+  askShown = "";
+  askBox.textContent = "";
+  askBox.hidden = true;
+}
+function askSignature(questions, answers) {
+  const shape = questions
+    .map((question) => question.id + "|" + question.header + "|" + question.question)
+    .join(",");
+  return (answers ? "answered|" : "open|") + shape;
+}
+function askQuestion(question, index) {
+  const block = document.createElement("div");
+  block.className = "ask-question";
+  const header = element("p", question.header);
+  header.className = "ask-header";
+  const text = element("p", question.question);
+  text.className = "ask-text";
+  block.append(header, text);
+  const options = document.createElement("div");
+  options.className = "ask-options";
+  (question.options || []).forEach((option) => {
+    const label = document.createElement("label");
+    const input = document.createElement("input");
+    input.type = question.multiSelect ? "checkbox" : "radio";
+    input.name = "ask-" + index;
+    input.value = option.label;
+    label.append(input, element("span", option.label));
+    if (option.description) {
+      const description = element("span", option.description);
+      description.className = "ask-desc";
+      label.append(description);
+    }
+    options.append(label);
+  });
+  block.append(options);
+  const own = document.createElement("input");
+  own.type = "text";
+  own.className = "ask-own";
+  own.placeholder = "your own answer";
+  block.append(own);
+  return block;
+}
+function renderAsk(questions, answers) {
+  if (!questions.length) {
+    hideAsk();
+    return;
+  }
+  const signature = askSignature(questions, answers);
+  if (signature === askShown) return;
+  if (askBox.contains(document.activeElement)) return;
+  askShown = signature;
+  askBox.textContent = "";
+  const head = element("p", "Foo needs you.");
+  head.className = "ask-head";
+  askBox.append(head);
+  if (answers) {
+    const done = element("p", "Answered. Waiting for Foo to take it.");
+    done.className = "ask-done";
+    askBox.append(done);
+  } else {
+    questions.forEach((question, index) => askBox.append(askQuestion(question, index)));
+    const actions = document.createElement("div");
+    actions.className = "ask-actions";
+    const send = element("button", "Send answer");
+    send.type = "button";
+    send.addEventListener("click", () => sendAnswer(questions, false));
+    const dismiss = element("button", "Dismiss");
+    dismiss.type = "button";
+    dismiss.id = "ask-dismiss";
+    dismiss.addEventListener("click", () => sendAnswer(questions, true));
+    actions.append(send, dismiss);
+    askBox.append(actions);
+  }
+  askBox.hidden = false;
+}
+async function sendAnswer(questions, dismissed) {
+  const value = currentToken();
+  const answers = [];
+  if (!dismissed) {
+    const blocks = Array.from(askBox.querySelectorAll(".ask-question"));
+    blocks.forEach((block, index) => {
+      const question = questions[index];
+      if (!question) return;
+      const own = block.querySelector(".ask-own").value.trim();
+      const picked = Array.from(block.querySelectorAll("input"))
+        .filter((input) => input.checked)
+        .map((input) => input.value);
+      const selected = own ? (question.multiSelect ? picked.concat([own]) : [own]) : picked;
+      if (selected.length) answers.push({id: question.id, selected: selected});
+    });
+    if (!answers.length) {
+      showNotice("Pick an answer, or dismiss.");
+      return;
+    }
+  }
+  let response;
+  try {
+    response = await fetch("/answer", {
+      method: "POST",
+      headers: {"Content-Type": "application/json", Authorization: "Bearer " + value},
+      body: JSON.stringify({name: selected, answers: answers}),
+    });
+  } catch (err) {
+    showNotice("The channel server did not answer.");
+    return;
+  }
+  if (response.ok) {
+    showNotice(dismissed ? "Dismissed." : "Answered.");
+    askShown = "";
+    pull();
+    return;
+  }
+  if (response.status === 401) showToken(true);
+  let message = "unauthorized";
+  try {
+    const body = await response.json();
+    if (body.error) message = body.error;
+  } catch (err) {}
+  showNotice(message);
+}
+async function pullAsk(value) {
+  let response;
+  try {
+    response = await fetch("/ask?name=" + encodeURIComponent(selected), {
+      headers: {Authorization: "Bearer " + value},
+      cache: "no-store",
+    });
+  } catch (err) {
+    return;
+  }
+  if (response.status === 204) {
+    hideAsk();
+    return;
+  }
+  if (!response.ok) return;
+  const body = await response.json();
+  renderAsk(body.questions || [], body.answers);
 }
 async function pull() {
   const value = currentToken();
   if (value.length < 16) {
     showToken(true);
     clearPresence();
+    hideAsk();
     setStatus("Paste the channel token.");
     return;
   }
@@ -325,6 +742,7 @@ async function pull() {
   if (response.status === 401) {
     showToken(true);
     clearPresence();
+    hideAsk();
     setStatus("The token was refused.");
     return;
   }
@@ -348,6 +766,7 @@ async function pull() {
   const clients = report.clients || [];
   renderTargets(clients);
   setPresence(clients);
+  await pullAsk(value);
 }
 function showNotice(message) {
   let note = document.querySelector(".notice");
@@ -404,6 +823,7 @@ form.addEventListener("submit", async (event) => {
 targetInput.addEventListener("change", () => {
   selected = targetInput.value;
   log.textContent = "";
+  hideAsk();
   since = 0;
   pull();
 });
@@ -679,6 +1099,66 @@ class Transcript:
         _replace(self.path, text)
 
 
+class Asks:
+    """The question a session is blocked on, and the answer the phone posted.
+
+    This lives in memory, unlike the queue and the transcript: a question is
+    worth nothing once the turn that asked it has moved on, and a service
+    restart ends that turn anyway.
+    """
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._open: dict[str, dict] = {}
+
+    def put(self, name: str, questions: list[dict]) -> None:
+        """Hold the questions this session waits on, replacing an earlier set."""
+        with self._lock:
+            self._open[name] = {
+                "questions": questions,
+                "answers": None,
+                "event": threading.Event(),
+            }
+
+    def read(self, name: str) -> dict | None:
+        """What the page shows: the questions, and the answer once one is posted."""
+        with self._lock:
+            held = self._open.get(name)
+            if held is None:
+                return None
+            return {"questions": held["questions"], "answers": held["answers"]}
+
+    def answer(self, name: str, answers: list[dict]) -> bool:
+        """Take the phone's answer. ``False`` when nothing waits on that name."""
+        with self._lock:
+            held = self._open.get(name)
+            if held is None:
+                return False
+            held["answers"] = answers
+            held["event"].set()
+            return True
+
+    def take(self, name: str, wait: int) -> list[dict] | None:
+        """Wait for the answer, then remove the question. ``None`` when the wait ends."""
+        with self._lock:
+            held = self._open.get(name)
+            if held is None:
+                return None
+            event = held["event"]
+        if not event.wait(wait):
+            return None
+        with self._lock:
+            held = self._open.pop(name, None)
+        if held is None:
+            return None
+        return held["answers"]
+
+    def drop(self, name: str) -> None:
+        """Forget the question a name was waiting on, answered or not."""
+        with self._lock:
+            self._open.pop(name, None)
+
+
 class Clients:
     """The names the service has handed out, and which client holds each one.
 
@@ -870,6 +1350,12 @@ class ChannelHandler(BaseHTTPRequestHandler):
         if path == "/presence":
             self._presence()
             return
+        if path == "/ask":
+            self._ask(query)
+            return
+        if path == "/answer":
+            self._answer(query)
+            return
         self._json(404, {"error": "not found"})
 
     def do_POST(self) -> None:
@@ -885,6 +1371,12 @@ class ChannelHandler(BaseHTTPRequestHandler):
             return
         if path == "/presence":
             self._post_presence()
+            return
+        if path == "/ask":
+            self._post_ask()
+            return
+        if path == "/answer":
+            self._post_answer()
             return
         if path != "/":
             self._json(404, {"error": "not found"})
@@ -1005,6 +1497,98 @@ class ChannelHandler(BaseHTTPRequestHandler):
             return
         self._json(200, {"ok": True})
 
+    def _ask(self, query: dict[str, list[str]]) -> None:
+        """The question a session is blocked on, as the page draws it."""
+        if not _authorized(_bearer(self.headers.get("Authorization", "")), self.server.token):
+            self._json(401, {"error": "unauthorized"})
+            return
+        name = _name(query.get("name"))
+        if name is None or not self._slot(name):
+            self._json(400, {"error": "name must be a slot"})
+            return
+        held = self.server.asks.read(name)
+        if held is None:
+            self.send_response(204)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        self._json(200, held)
+
+    def _answer(self, query: dict[str, list[str]]) -> None:
+        """The session takes the phone's answer; taking removes the question."""
+        if not _authorized(_bearer(self.headers.get("Authorization", "")), self.server.token):
+            self._json(401, {"error": "unauthorized"})
+            return
+        wait = _wait(query)
+        if wait is None:
+            self._json(400, {"error": "wait must be an integer from 0 to 25"})
+            return
+        name = _name(query.get("name"))
+        if name is None or not self._slot(name):
+            self._json(400, {"error": "name must be a slot"})
+            return
+        answers = self.server.asks.take(name, wait)
+        if answers is None:
+            self.send_response(204)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        self._json(200, {"answers": answers})
+
+    def _post_ask(self) -> None:
+        """A session publishes the questions it is waiting on, or clears them."""
+        if not _authorized(_bearer(self.headers.get("Authorization", "")), self.server.token):
+            self._json(401, {"error": "unauthorized"})
+            return
+        body = self._body()
+        if body is None:
+            self._json(400, {"error": "the body is too large"})
+            return
+        if _media_type(self.headers.get("Content-Type", "")) != "application/json":
+            self._json(400, {"error": "expected a JSON object or a form"})
+            return
+        name, client_id, label, questions, error = _ask_json(body)
+        if error:
+            self._json(400, {"error": error})
+            return
+        if not self._slot(name):
+            self._json(400, {"error": "name must be a slot"})
+            return
+        if not questions:
+            self.server.asks.drop(name)
+            self._json(200, {"ok": True})
+            return
+        claimed = self.server.clients.note(name, client_id, "waiting", PRESENCE_GRACE, label)
+        if not claimed:
+            self._json(409, {"error": "name is held by another client"})
+            return
+        self.server.asks.put(name, questions)
+        self._json(200, {"ok": True})
+
+    def _post_answer(self) -> None:
+        """The phone answers the question a session is waiting on."""
+        if not _authorized(_bearer(self.headers.get("Authorization", "")), self.server.token):
+            self._json(401, {"error": "unauthorized"})
+            return
+        body = self._body()
+        if body is None:
+            self._json(400, {"error": "the body is too large"})
+            return
+        if _media_type(self.headers.get("Content-Type", "")) != "application/json":
+            self._json(400, {"error": "expected a JSON object or a form"})
+            return
+        name, answers, error = _answer_json(body)
+        if error:
+            self._json(400, {"error": error})
+            return
+        if not self._slot(name):
+            self._json(400, {"error": "name must be a slot"})
+            return
+        if not self.server.asks.answer(name, answers):
+            self._json(409, {"error": "no question is waiting"})
+            return
+        self._json(200, {"ok": True})
+
     def _connect(self) -> None:
         """Hand this client the name it had, or the lowest free one."""
         if not _authorized(_bearer(self.headers.get("Authorization", "")), self.server.token):
@@ -1051,6 +1635,7 @@ class ChannelHandler(BaseHTTPRequestHandler):
             self._json(409, {"error": "name is held by another client"})
             return
         self.server.clients.release(name, client_id)
+        self.server.asks.drop(name)
         self._json(200, {"ok": True})
 
     def _slot(self, name: str) -> bool:
@@ -1142,6 +1727,7 @@ class ChannelServer(ThreadingHTTPServer):
         self.queue = commands
         self.transcript = Transcript(log_path(commands.path)) if transcript is None else transcript
         self.clients = Clients(slots, names_path(commands.path))
+        self.asks = Asks()
 
 
 def _split(target: str) -> tuple[str, dict[str, list[str]]]:
@@ -1236,6 +1822,114 @@ def _presence_json(body: bytes) -> tuple[str, str, str, str | None, str]:
     if label is False:
         return "", "", "", None, "label must be a string"
     return state, name, client_id, label, ""
+
+
+def _ask_json(body: bytes) -> tuple[str, str, str | None, list[dict], str]:
+    """Name, client id, label, questions, and the error sentence.
+
+    An empty question list is how a session says nothing is waiting any more,
+    so it is valid and clears the name's question.
+    """
+    try:
+        value = json.loads(body.decode("utf-8"))
+    except (UnicodeError, json.JSONDecodeError):
+        return "", "", None, [], "expected a JSON object or a form"
+    if not isinstance(value, dict):
+        return "", "", None, [], "expected a JSON object or a form"
+    name = _name_from(value.get("name"))
+    if name is None:
+        return "", "", None, [], "name must be a string"
+    client_id = _client_id(value.get("id"))
+    if client_id is None:
+        return "", "", None, [], "id must be a string"
+    label = _label_from(value.get("label"))
+    if label is False:
+        return "", "", None, [], "label must be a string"
+    questions, error = _questions_json(value.get("questions"))
+    return name, client_id, label, questions, error
+
+
+def _questions_json(raw) -> tuple[list[dict], str]:
+    """The questions the page draws, or ``([], error)``.
+
+    The service checks the shape the page needs, not the tool's own rules: one
+    to three questions, each with an id, a header, a question, and one to four
+    labelled options.
+    """
+    if not isinstance(raw, list) or len(raw) > MAX_QUESTIONS:
+        return [], f"questions must be a list of at most {MAX_QUESTIONS} objects"
+    cleaned: list[dict] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            return [], "each question must be an object"
+        ident = item.get("id")
+        header = item.get("header")
+        question = item.get("question")
+        if not isinstance(ident, str) or ident.strip() == "":
+            return [], "each question needs an id"
+        if not isinstance(header, str) or not isinstance(question, str):
+            return [], "each question needs a header and a question"
+        if len(header) > MAX_TEXT or len(question) > MAX_TEXT:
+            return [], "the question is too long"
+        options = item.get("options")
+        if not isinstance(options, list) or not 1 <= len(options) <= MAX_OPTIONS:
+            return [], f"each question needs 1 to {MAX_OPTIONS} options"
+        shown: list[dict] = []
+        for option in options:
+            if not isinstance(option, dict):
+                return [], "each option must be an object"
+            label = option.get("label")
+            if not isinstance(label, str) or label.strip() == "":
+                return [], "each option needs a label"
+            description = option.get("description", "")
+            if not isinstance(description, str):
+                return [], "an option description must be a string"
+            shown.append({"label": label.strip(), "description": description.strip()})
+        multi = item.get("multiSelect", False)
+        if not isinstance(multi, bool):
+            return [], "multiSelect must be a boolean"
+        cleaned.append(
+            {
+                "id": ident.strip()[:MAX_NAME],
+                "header": header.strip(),
+                "question": question,
+                "options": shown,
+                "multiSelect": multi,
+            }
+        )
+    return cleaned, ""
+
+
+def _answer_json(body: bytes) -> tuple[str, list[dict], str]:
+    """The name the answer is for, the answers, and the error sentence.
+
+    An empty answer list is a dismissal, which is what ``Dismiss`` posts.
+    """
+    try:
+        value = json.loads(body.decode("utf-8"))
+    except (UnicodeError, json.JSONDecodeError):
+        return "", [], "expected a JSON object or a form"
+    if not isinstance(value, dict):
+        return "", [], "expected a JSON object or a form"
+    name = _name_from(value.get("name"))
+    if name is None:
+        return "", [], "name must be a string"
+    raw = value.get("answers")
+    if not isinstance(raw, list):
+        return "", [], "answers must be a list"
+    answers: list[dict] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            return "", [], "each answer needs an id and a selected list"
+        selected = item.get("selected")
+        if not isinstance(item.get("id"), str) or not isinstance(selected, list):
+            return "", [], "each answer needs an id and a selected list"
+        if not all(isinstance(label, str) for label in selected):
+            return "", [], "each answer needs an id and a selected list"
+        answers.append(
+            {"id": item["id"], "selected": [label.strip()[:MAX_TEXT] for label in selected]}
+        )
+    return name, answers, ""
 
 
 def _client_id(raw) -> str | None:
@@ -1520,6 +2214,126 @@ class ChannelClient:
                 self._down = False
         finally:
             response.close()
+
+    def publish_ask(self, questions: list[dict]) -> bool:
+        """Post the questions this turn is blocked on. ``False`` when the service refuses."""
+        payload: dict = {"questions": questions}
+        if self.name:
+            payload["name"] = self.name
+            if self.id:
+                payload["id"] = self.id
+            if self.label:
+                payload["label"] = self.label
+        request = urllib.request.Request(
+            f"{self.url}/ask",
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            method="POST",
+            headers={
+                "Authorization": f"Bearer {self.token}",
+                "Content-Type": "application/json",
+            },
+        )
+        try:
+            response = self._send(request, 10)
+        except ChannelError as exc:
+            self._report(exc)
+            return False
+        try:
+            status = getattr(response, "status", None) or response.getcode()
+        finally:
+            response.close()
+        if status != 200:
+            self._report(ChannelError(f"HTTP {status}"))
+            return False
+        self._down = False
+        return True
+
+    def clear_ask(self) -> None:
+        """Say nothing is waiting any more, so the page drops the question."""
+        payload: dict = {"questions": []}
+        if self.name:
+            payload["name"] = self.name
+            if self.id:
+                payload["id"] = self.id
+        request = urllib.request.Request(
+            f"{self.url}/ask",
+            data=json.dumps(payload).encode("utf-8"),
+            method="POST",
+            headers={
+                "Authorization": f"Bearer {self.token}",
+                "Content-Type": "application/json",
+            },
+        )
+        try:
+            response = self._send(request, 10)
+        except ChannelError as exc:
+            self._report(exc)
+            return
+        try:
+            status = getattr(response, "status", None) or response.getcode()
+            if status != 200:
+                self._report(ChannelError(f"HTTP {status}"))
+        finally:
+            response.close()
+
+    def take_answers(self, wait: int = 1) -> list[dict] | None:
+        """The phone's answer, or ``None`` when none came. Raise ``ChannelError`` on failure."""
+        query = f"wait={wait}"
+        if self.name:
+            query += "&name=" + urllib.parse.quote(self.name)
+        request = urllib.request.Request(
+            f"{self.url}/answer?{query}",
+            method="GET",
+            headers={"Authorization": f"Bearer {self.token}"},
+        )
+        response = self._send(request, wait + 5)
+        try:
+            status = getattr(response, "status", None) or response.getcode()
+            if status == 204:
+                return None
+            if status != 200:
+                raise ChannelError(f"HTTP {status}")
+            raw = response.read()
+        finally:
+            response.close()
+        try:
+            value = json.loads(raw.decode("utf-8"))
+        except (UnicodeError, json.JSONDecodeError):
+            raise ChannelError("") from None
+        if not isinstance(value, dict) or not isinstance(value.get("answers"), list):
+            raise ChannelError("") from None
+        return value["answers"]
+
+    def wait_for_answer(self, wait: int = 1, typed: bool = True):
+        """What answered the question: the phone, a typed line, or nothing yet.
+
+        ``("phone", answers)``, ``("typed", line)``, ``("eof", None)``, or
+        ``("none", None)`` when neither side has answered within ``wait``
+        seconds. ``typed`` is off for a session fed by a pipe, where the phone
+        is the only place an answer can come from.
+        """
+        if typed:
+            self._ensure_stdin()
+            line = self._typed()
+            if line is None:
+                return ("eof", None)
+            if line is not _MISSING:
+                return ("typed", line)
+        try:
+            answers = self.take_answers(wait)
+        except ChannelError as exc:
+            self._report(exc)
+            time.sleep(self.retry_wait)
+        else:
+            if answers is not None:
+                return ("phone", answers)
+        if typed:
+            line = self._typed()
+            if line is None:
+                return ("eof", None)
+            if line is not _MISSING:
+                return ("typed", line)
+        return ("none", None)
 
     def connect(self) -> str:
         """Take this client's name from the service. Raise ``ChannelError`` when none is free."""
