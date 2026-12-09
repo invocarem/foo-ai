@@ -89,6 +89,19 @@ foo-ai.toml
 .foo-ai/
 ```
 
+## Names
+
+The product has one name and four spellings. The place decides the spelling.
+
+| Place | Spelling |
+| --- | --- |
+| Prose, titles, errors, and notifications | `Foo AI` |
+| The project, a command, a config file, `.foo-ai/`, and a container | `foo-ai` |
+| A Python import, including `python -m foo_ai` | `foo_ai` |
+| An environment variable | `FOO_AI_` |
+
+A command beyond `foo-ai` keeps the hyphen and adds a suffix: `foo-ai-desktop`, `foo-ai-channel`. The phone status line uses `Foo` alone. [Channel](channel.md) specifies those four sentences: `Foo is waiting.`, `Foo is working.`, `Foo needs you.`, and `Foo is not connected.`
+
 ## Process order
 
 1. Parse arguments. See [Agent loop](agent-loop.md).

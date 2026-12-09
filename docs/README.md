@@ -10,7 +10,7 @@ Truncation markers use the single character `…` (U+2026), not three periods.
 
 | Document | What it specifies |
 | --- | --- |
-| [Package](package.md) | Language, entry points, dependencies, and process order |
+| [Package](package.md) | Language, entry points, names, dependencies, and process order |
 | [Agent loop](agent-loop.md) | The step loop, CLI, printing, and system prompt |
 | [Tools](tools.md) | The built-in tools, their schemas, and their result text |
 | [Skills](skills.md) | Skill files, `run_skill`, and subagent runs |
