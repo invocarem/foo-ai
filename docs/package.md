@@ -1,6 +1,6 @@
 # Package
 
-Foo AI is a Python package named `foo_ai`, version `0.1.0`. The project root contains the package, `pyproject.toml`, `foo-ai.example.toml`, and this `docs/` directory.
+Foo AI is a Python package named `foo_ai`, version `0.1.0`. The project root contains the package, `pyproject.toml`, `foo-ai.example.toml`, `cli.example.toml`, and this `docs/` directory.
 
 ## Layout
 
@@ -9,6 +9,7 @@ Module boundaries inside `foo_ai` are the implementer's choice. The tree below i
 ```text
 pyproject.toml
 foo-ai.example.toml
+cli.example.toml
 .gitignore
 foo_ai/__init__.py      # __version__ = "0.1.0"
 foo_ai/__main__.py      # calls main and raises SystemExit

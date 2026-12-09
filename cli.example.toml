@@ -1,0 +1,36 @@
+# Local settings, named with `--config cli.local.toml`. Copy this file to
+# cli.local.toml, a name that *.local.toml keeps out of git, and fill in the
+# url and the token there.
+#
+# The desktop page writes this file too when it is given that flag: it saves the
+# provider, the folder it opened last, the notification, and the channel here.
+
+# The folder a launch without --workspace opens.
+# workspace = "/path/to/project"
+
+[cli]
+# The console program's turn options. --show-thinking, --verbose, and --yes turn
+# one on for a run, and --no-show-thinking, --no-verbose, and --no-yes turn it
+# off for a run.
+thinking = false
+verbose = false
+yes = false
+
+[page]
+# The page's turn options, from its Settings sheet.
+thinking = false
+verbose = false
+yes = false
+
+[notify]
+# The phone notification: the page's switch, and the console program's default,
+# which --notify and --no-notify override. The topic is also the password.
+enabled = false
+topic = ""
+
+[channel]
+# The service an interactive session joins, and --channel URL wins for one run.
+# An empty url leaves the channel off. A token is at least 16 characters with
+# no whitespace.
+url = ""
+token = ""

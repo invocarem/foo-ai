@@ -295,7 +295,8 @@ options, `[notify]` for the phone notification, `[channel]` for the service url
 and its token, and nothing else: MCP
 servers and the step budget belong to the launch file and the workspace. A
 hand-written `[cli]` table there is left as it is, because it belongs to a
-console launch, not to the page. A packaged app needs it because the install directory has
+console launch, not to the page. `cli.example.toml` beside the README is the
+whole file with an empty value for each key. A packaged app needs it because the install directory has
 no `foo-ai.toml` of its own, and a user cannot write to that directory anyway.
 
 ## Channel
