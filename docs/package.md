@@ -92,16 +92,20 @@ foo-ai.toml
 
 ## Names
 
-The product has one name and four spellings. The place decides the spelling.
+The product has one name and six spellings. The place decides the spelling.
 
 | Place | Spelling |
 | --- | --- |
 | Prose, titles, errors, and notifications | `Foo AI` |
-| The project, a command, a config file, `.foo-ai/`, and a container | `foo-ai` |
+| A command, a config file, `.foo-ai/`, a container, an app id, an executable, and an HTTP product token | `foo-ai` |
 | A Python import, including `python -m foo_ai` | `foo_ai` |
+| A JavaScript identifier | `fooAi` |
 | An environment variable | `FOO_AI_` |
+| The phone page | `Foo` |
 
-A command beyond `foo-ai` keeps the hyphen and adds a suffix: `foo-ai-desktop`, `foo-ai-channel`. The phone status line uses `Foo` alone. [Channel](channel.md) specifies those four sentences: `Foo is waiting.`, `Foo is working.`, `Foo needs you.`, and `Foo is not connected.`
+Prose keeps the space the name has. A Python identifier takes an underscore in place of the hyphen, a JavaScript identifier camel-cases the two words, and a shell variable takes capitals and an underscore. When no row fits, use `foo-ai`.
+
+A command beyond `foo-ai` keeps the hyphen and adds a suffix: `foo-ai-desktop`, `foo-ai-channel`. An executable and an archive keep it too: `foo-ai-desktop.exe`, `foo-ai-desktop-0.1.0.AppImage`. The phone status line uses `Foo` alone. [Channel](channel.md) specifies those four sentences: `Foo is waiting.`, `Foo is working.`, `Foo needs you.`, and `Foo is not connected.`
 
 ## Process order
 

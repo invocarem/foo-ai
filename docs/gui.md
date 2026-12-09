@@ -413,28 +413,28 @@ npm start
 again after each install.
 
 `npm run dist` and `npm run dist:linux` write
-`release/Foo AI-0.1.0.AppImage`. The image needs FUSE 2 (`libfuse.so.2`):
+`release/foo-ai-desktop-0.1.0.AppImage`. The image needs FUSE 2 (`libfuse.so.2`):
 `libfuse2t64` on current Ubuntu, `libfuse2` on older releases. The
 `chrome-sandbox` inside the image stays owned by the user, so start it with
 `--no-sandbox`:
 
 ```sh
 sudo apt install libfuse2t64
-./"Foo AI-0.1.0.AppImage" --no-sandbox
+./foo-ai-desktop-0.1.0.AppImage --no-sandbox
 ```
 
 When `libfuse.so.2` is absent, the same file extracts itself and runs:
 
 ```sh
-./"Foo AI-0.1.0.AppImage" --appimage-extract-and-run --no-sandbox
+./foo-ai-desktop-0.1.0.AppImage --appimage-extract-and-run --no-sandbox
 ```
 
 The app icon is `desktop/build/icon.svg`: the page's prompt mark, the name's F
 and the prompt's underscore in two cells, in the page's blue-to-violet gradient
 on the window's dark plate. Two cells and not three, because at 16 pixels a
 third cell leaves each stroke thinner than a pixel. The window hands the ICO to
-Electron, and the installer build embeds it in `FooAI.exe`, in the installer,
-and in its shortcuts. `signExecutable: false`
+Electron, and the installer build embeds it in `foo-ai-desktop.exe`, in the
+installer, and in its shortcuts. `signExecutable: false`
 skips the signature only; the icon and the version fields are still written.
 `icon.png` (512×512) and a multi-size `icon.ico` are rendered from the SVG and
 committed with it, so a build needs no image tool; changing the drawing means

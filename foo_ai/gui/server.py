@@ -175,7 +175,7 @@ class GuiServer(ThreadingHTTPServer):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = f"FooAI/{__version__}"
+    server_version = f"foo-ai/{__version__}"
     protocol_version = "HTTP/1.1"
 
     def log_message(self, format: str, *args) -> None:  # noqa: A002 - the base signature

@@ -18,7 +18,7 @@
   "build": {
     "appId": "io.foo-ai.desktop",
     "productName": "Foo AI",
-    "executableName": "FooAI",
+    "executableName": "foo-ai-desktop",
     "directories": {
       "output": "release"
     },
@@ -59,7 +59,8 @@
         "AppImage"
       ],
       "icon": "build/icon.png",
-      "category": "Development"
+      "category": "Development",
+      "artifactName": "foo-ai-desktop-${version}.${ext}"
     },
     "nsis": {
       "oneClick": false,
