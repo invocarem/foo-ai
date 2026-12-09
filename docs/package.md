@@ -93,7 +93,7 @@ foo-ai.toml
 
 1. Parse arguments. See [Agent loop](agent-loop.md).
 2. Resolve `--workspace` to an absolute path. The default is the current directory.
-3. Take `<workspace>/.foo-ai/cli.lock` without waiting. When another process holds it, print `Foo AI is already running in {resolved path}` on standard error and exit 1. The operating system releases the lock when the process exits, including after a crash.
+3. Take `<workspace>/.foo-ai/launch.lock` without waiting. When another process holds it, print `Foo AI is already running in {resolved path}` on standard error and exit 1. The operating system releases the lock when the process exits, including after a crash.
 4. Load the provider, the step budget, and the MCP server list from `foo-ai.toml` in the process's current directory. That directory is the launch directory. It can differ from `--workspace`. When `<workspace>/.foo-ai.toml` exists, merge its `[mcp]` tables over that list and let its `max_steps` replace the launch value. `--max-steps` replaces both. A config error prints its message on standard error and exits 1, before any server starts and before the banner.
 5. Start each enabled MCP server. Ctrl-C during startup prints a newline and exits 1. Servers are stopped when the process exits, including after an error. See [MCP](mcp.md).
 6. Load skills from the package and from `.foo-ai/skills` in the workspace. Print each skip line on standard error. Then load `.foo-ai/session.jsonl`. The system prompt includes the skill catalog. See [Skills](skills.md) and [Session](session.md).

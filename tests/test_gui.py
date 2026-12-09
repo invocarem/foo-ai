@@ -42,6 +42,7 @@ from foo_ai.gui.server import (
     refuse_extra_server,
     resolve_workspace,
 )
+from foo_ai.lock import LAUNCH_LOCK, FileLock, WorkspaceBusy, lock_workspace
 from foo_ai.notify import (
     NotifyError,
     _RefuseRedirect,
@@ -80,6 +81,17 @@ def clean_env() -> dict:
     env["PYTHONIOENCODING"] = "utf-8"
     env["PYTHONUNBUFFERED"] = "1"
     return env
+
+
+def another_workspace(root: str | Path) -> Path:
+    """A second folder, for a session that is not the one this test serves.
+
+    A workspace holds one session, so a test that starts a second hub beside the
+    one it serves gives it a folder of its own.
+    """
+    folder = Path(root).resolve() / "again"
+    folder.mkdir(exist_ok=True)
+    return folder
 
 
 class ScriptedClient:
@@ -322,6 +334,90 @@ class WorkspaceStartTests(unittest.TestCase):
             with self.assertRaises(ConfigError) as caught:
                 resolve_workspace(None, settings)
             self.assertIn(str(settings), str(caught.exception))
+
+
+class WorkspaceLockTests(unittest.TestCase):
+    """One session per workspace, whichever program opened it."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+        self.workspace = self.root / "repo"
+        self.workspace.mkdir()
+        self.settings = self.root / "settings" / "foo-ai.toml"
+        self.client = ScriptedClient()
+        self.hub = Hub(
+            self.workspace,
+            client_factory=lambda provider: self.client,
+            user_config=self.settings,
+        )
+        self.hub.start()
+        self.addCleanup(self.hub.close)
+
+    def held_folder(self, name: str = "busy") -> Path:
+        """A folder another program holds, with the lock that says so."""
+        folder = self.root / name
+        folder.mkdir()
+        held = FileLock(folder / ".foo-ai" / LAUNCH_LOCK)
+        self.assertTrue(held.acquire())
+        self.addCleanup(held.release)
+        return folder
+
+    def test_the_served_workspace_is_held(self):
+        other = FileLock(self.workspace / ".foo-ai" / LAUNCH_LOCK)
+        self.assertFalse(other.acquire())
+
+    def test_a_start_in_a_workspace_another_program_holds_is_refused(self):
+        busy = self.held_folder()
+        hub = Hub(
+            busy,
+            client_factory=lambda provider: self.client,
+            user_config=self.settings,
+        )
+        self.addCleanup(hub.close)
+        with self.assertRaises(WorkspaceBusy) as caught:
+            hub.start()
+        self.assertEqual(str(caught.exception), f"Foo AI is already running in {busy}")
+        self.assertIsNone(hub.agent)
+        self.assertIsNone(hub.session)
+
+    def test_a_switch_to_a_workspace_another_program_holds_is_refused(self):
+        busy = self.held_folder()
+        result = self.hub.set_workspace(str(busy))
+        self.assertEqual(result, {"ok": False, "error": f"Foo AI is already running in {busy}"})
+        self.assertEqual(self.hub.workspace, self.workspace)
+        self.assertFalse(FileLock(self.workspace / ".foo-ai" / LAUNCH_LOCK).acquire())
+
+    def test_a_failed_switch_gives_the_new_lock_back(self):
+        other = self.root / "broken"
+        other.mkdir()
+        (other / ".foo-ai.toml").write_text("max_steps = [\n", encoding="utf-8", newline="\n")
+        result = self.hub.set_workspace(str(other))
+        self.assertFalse(result["ok"])
+        self.assertIn(".foo-ai.toml", result["error"])
+        self.assertEqual(self.hub.workspace, self.workspace)
+        free = FileLock(other / ".foo-ai" / LAUNCH_LOCK)
+        self.assertTrue(free.acquire())
+        free.release()
+        self.assertFalse(FileLock(self.workspace / ".foo-ai" / LAUNCH_LOCK).acquire())
+
+    def test_the_lock_moves_with_a_workspace_switch(self):
+        other = self.root / "second"
+        other.mkdir()
+        result = self.hub.set_workspace(str(other))
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(self.hub.workspace, other)
+        before = FileLock(self.workspace / ".foo-ai" / LAUNCH_LOCK)
+        self.assertTrue(before.acquire())
+        before.release()
+        self.assertFalse(FileLock(other / ".foo-ai" / LAUNCH_LOCK).acquire())
+
+    def test_closing_the_session_gives_the_workspace_back(self):
+        self.hub.close()
+        again = FileLock(self.workspace / ".foo-ai" / LAUNCH_LOCK)
+        self.assertTrue(again.acquire())
+        again.release()
 
 
 class GuiServerTests(unittest.TestCase):
@@ -804,6 +900,8 @@ class GuiServerTests(unittest.TestCase):
         ]
         request(self.base, "/api/ask", {"text": "go"})
         poll(self.base, finished)
+        # The next page is a new session in the same folder, so this one lets go.
+        self.hub.close()
         other = Hub(
             self.workspace,
             client_factory=lambda provider: ScriptedClient(),
@@ -836,7 +934,7 @@ class GuiServerTests(unittest.TestCase):
     def test_turn_options_survive_a_restart(self):
         request(self.base, "/api/settings", {"thinking": True, "verbose": True, "yes": True})
         other = Hub(
-            self.workspace,
+            another_workspace(self.tmp.name),
             client_factory=lambda provider: self.client,
             user_config=self.settings,
         )
@@ -850,7 +948,7 @@ class GuiServerTests(unittest.TestCase):
             other.close()
         request(self.base, "/api/settings", {"thinking": False})
         again = Hub(
-            self.workspace,
+            another_workspace(self.tmp.name),
             client_factory=lambda provider: self.client,
             user_config=self.settings,
         )
@@ -865,7 +963,7 @@ class GuiServerTests(unittest.TestCase):
     def test_a_launch_flag_and_a_saved_option_both_hold(self):
         self.hub.set_settings(thinking=False, verbose=False, yes=False)
         flagged = Hub(
-            self.workspace,
+            another_workspace(self.tmp.name),
             client_factory=lambda provider: self.client,
             thinking=True,
             user_config=self.settings,
@@ -1007,7 +1105,7 @@ class GuiServerTests(unittest.TestCase):
             api_key="sk-page",
         )
         other = Hub(
-            self.workspace,
+            another_workspace(self.tmp.name),
             client_factory=lambda provider: self.client,
             user_config=self.settings,
         )
@@ -1263,7 +1361,7 @@ class GuiServerTests(unittest.TestCase):
         poll(self.base, finished)
 
     def test_a_page_without_a_settings_file_refuses_a_save(self):
-        other = Hub(self.workspace, client_factory=lambda provider: self.client)
+        other = Hub(another_workspace(self.tmp.name), client_factory=lambda provider: self.client)
         other.start()
         try:
             result = other.save_provider(
@@ -1381,7 +1479,7 @@ class GuiServerTests(unittest.TestCase):
         )
 
         other = Hub(
-            self.workspace,
+            another_workspace(self.tmp.name),
             client_factory=lambda provider: self.client,
             user_config=self.settings,
         )
@@ -1422,7 +1520,7 @@ class GuiServerTests(unittest.TestCase):
         poll(self.base, finished)
 
     def test_a_page_without_a_settings_file_refuses_notification(self):
-        other = Hub(self.workspace, client_factory=lambda provider: self.client)
+        other = Hub(another_workspace(self.tmp.name), client_factory=lambda provider: self.client)
         other.start()
         try:
             result = other.set_notify(True, "")
@@ -1907,7 +2005,7 @@ class ChannelTests(unittest.TestCase):
 
     def test_a_token_cannot_be_saved_without_a_settings_file(self):
         hub = Hub(
-            self.workspace,
+            another_workspace(self.tmp.name),
             client_factory=lambda provider: self.client,
             user_config=None,
         )
@@ -1939,7 +2037,7 @@ class ChannelTests(unittest.TestCase):
         saved = load_channel_settings(self.settings)
         self.assertEqual(saved, {"url": self.service.url, "token": CHANNEL_TOKEN})
         relaunched = Hub(
-            self.workspace,
+            another_workspace(self.tmp.name),
             client_factory=lambda provider: self.client,
             user_config=self.settings,
         )
@@ -1951,7 +2049,11 @@ class ChannelTests(unittest.TestCase):
         self.assertTrue(relaunched.state()["channel"]["connected"])
 
     def launch_page(self, *extra: str) -> str:
-        """Start the page on a free port with this settings file, and wait for it."""
+        """Start the page on a free port with this settings file, and wait for it.
+
+        It opens a folder of its own: this test's workspace is held by the hub
+        above, and a workspace holds one session.
+        """
         proc = subprocess.Popen(
             [
                 sys.executable,
@@ -1964,7 +2066,7 @@ class ChannelTests(unittest.TestCase):
                 str(self.settings),
                 *extra,
             ],
-            cwd=str(self.workspace),
+            cwd=str(another_workspace(self.tmp.name)),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -2045,6 +2147,40 @@ class GuiCommandLineTests(unittest.TestCase):
             )
         self.assertEqual(result.returncode, 1)
         self.assertIn("max_steps must be a positive integer", result.stderr)
+
+    def test_a_page_in_a_workspace_another_program_holds_exits_one(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            workspace = root / "project"
+            workspace.mkdir()
+            settings = root / "settings" / "foo-ai.toml"
+            held = lock_workspace(workspace)
+            try:
+                result = subprocess.run(
+                    [
+                        sys.executable,
+                        "-m",
+                        "foo_ai.gui",
+                        "--no-browser",
+                        "--port",
+                        "0",
+                        "--workspace",
+                        str(workspace),
+                        "--config",
+                        str(settings),
+                    ],
+                    cwd=str(workspace),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    env=clean_env(),
+                    timeout=120,
+                )
+            finally:
+                held.release()
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr, f"Foo AI is already running in {workspace}\n")
+        self.assertNotIn("foo-ai-desktop:", result.stdout)
 
     def test_a_bad_port_exits_one(self):
         with tempfile.TemporaryDirectory() as folder:

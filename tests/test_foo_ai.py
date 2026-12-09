@@ -306,7 +306,7 @@ class LockTests(unittest.TestCase):
         from foo_ai.lock import FileLock
 
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / ".foo-ai" / "cli.lock"
+            path = Path(directory) / ".foo-ai" / "launch.lock"
             first = FileLock(path)
             second = FileLock(path)
             self.assertTrue(first.acquire())
@@ -321,19 +321,34 @@ class LockTests(unittest.TestCase):
     def test_a_lock_file_that_cannot_be_opened_exits_one(self):
         stderr = io.StringIO()
         with tempfile.TemporaryDirectory() as directory:
-            with mock.patch("foo_ai.cli.FileLock.acquire", side_effect=OSError("denied")), mock.patch(
+            with mock.patch("foo_ai.lock.FileLock.acquire", side_effect=OSError("denied")), mock.patch(
                 "sys.stderr", stderr
             ):
                 code = main(["--workspace", directory])
         self.assertEqual(code, 1)
         self.assertEqual(stderr.getvalue(), "cannot lock the workspace: denied\n")
 
+    def test_a_workspace_another_program_holds_exits_one(self):
+        from foo_ai.lock import lock_workspace
+
+        stderr = io.StringIO()
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory).resolve()
+            held = lock_workspace(workspace)
+            try:
+                with mock.patch("sys.stderr", stderr):
+                    code = main(["--workspace", str(workspace)])
+            finally:
+                held.release()
+        self.assertEqual(code, 1)
+        self.assertEqual(stderr.getvalue(), f"Foo AI is already running in {workspace}\n")
+
     def test_a_second_launch_in_the_workspace_exits_one(self):
         with tempfile.TemporaryDirectory() as directory:
             workspace = Path(directory)
             child = self.start_cli(workspace)
             try:
-                self.assertTrue((workspace / ".foo-ai" / "cli.lock").is_file())
+                self.assertTrue((workspace / ".foo-ai" / "launch.lock").is_file())
                 second = run_cli([], workspace, stdin="")
             finally:
                 self.stop_cli(child)

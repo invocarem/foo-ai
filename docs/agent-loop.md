@@ -80,7 +80,7 @@ A second launch in the same workspace does not start. It prints
 Foo AI is already running in /path/to/workspace
 ```
 
-on standard error and exits 1, before the configuration is read and before any MCP server starts. The lock is `<workspace>/.foo-ai/cli.lock`, and the path in the line is the resolved workspace. The process holds the lock for its life, the operating system releases it when the process exits, including after a crash, and another workspace is another lock. A lock file that cannot be opened prints `cannot lock the workspace: {error}` and exits 1.
+on standard error and exits 1, before the configuration is read and before any MCP server starts. The lock is `<workspace>/.foo-ai/launch.lock`, and the path in the line is the resolved workspace. The process holds the lock for its life, the operating system releases it when the process exits, including after a crash, and another workspace is another lock. The desktop page holds the same lock, so one workspace holds one session whichever program opened it. A lock file that cannot be opened prints `cannot lock the workspace: {error}` and exits 1.
 
 Interactive commands, compared after strip:
 

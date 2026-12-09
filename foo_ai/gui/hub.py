@@ -54,6 +54,7 @@ from foo_ai.config import (
     valid_topic,
     write_provider_settings,
 )
+from foo_ai.lock import FileLock, WorkspaceBusy, lock_workspace
 from foo_ai.mcp import McpPool
 from foo_ai.notify import NotifyError, compose, post_ntfy, question_text, random_topic
 from foo_ai.session import Session
@@ -356,6 +357,7 @@ class Hub:
         self.channel_url = ""
         self.channel_token = ""
         self._runner: ChannelRunner | None = None
+        self._launch_lock: FileLock | None = None
 
     # ------------------------------------------------------------- lifecycle
 
@@ -396,17 +398,25 @@ class Hub:
         self.pool = None
         if pool is not None:
             pool.close()
+        lock, self._launch_lock = self._launch_lock, None
+        if lock is not None:
+            lock.release()
 
     def _build(self, workspace: Path | None = None) -> None:
         """Build a whole session for one workspace, then swap it in.
 
         Nothing is assigned until every step worked, so a failure leaves the
-        session that was already loaded in place.
+        session that was already loaded in place. The workspace's launch lock
+        comes first: a folder another program holds raises ``WorkspaceBusy``
+        before any work starts, and a later failure gives the new lock back and
+        keeps the one this session already had.
         """
         target = self.workspace if workspace is None else workspace
-        config = load_config(self.provider_flag, workspace=target, user_config=self.user_config)
-        pool = McpPool(config.mcp_servers)
+        lock = lock_workspace(target)
+        pool = None
         try:
+            config = load_config(self.provider_flag, workspace=target, user_config=self.user_config)
+            pool = McpPool(config.mcp_servers)
             mcp_lines = pool.connect()
             skills = load_skills(target)
             session = Session(target, prompt=system_prompt(skills))
@@ -425,8 +435,13 @@ class Hub:
                 max_steps=self._budget(config),
             )
         except BaseException:
-            pool.close()
+            if pool is not None:
+                pool.close()
+            lock.release()
             raise
+        previous, self._launch_lock = self._launch_lock, lock
+        if previous is not None:
+            previous.release()
         old, self.pool = self.pool, pool
         self.workspace = target
         self.config = config
@@ -1217,7 +1232,7 @@ class Hub:
                 agent.toolbox.close_jobs()
             try:
                 self._build(resolved)
-            except ConfigError as exc:
+            except (ConfigError, WorkspaceBusy) as exc:
                 return {"ok": False, "error": str(exc)}
             # The page opens with the folder it opened last, so remember this one
             # now that it has loaded. A failed write does not undo the switch: the

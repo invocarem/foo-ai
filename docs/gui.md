@@ -34,8 +34,10 @@ so a caller waiting for its own `foo-ai-desktop:` line does not wait for a
 server that will not start. `FOO_AI_CONFIG_DIR` names the directory the lock
 lives in. A different directory is a different server.
 
-The page's lock is its own, `gui.lock` in the settings directory; it is not the
-CLI's `.foo-ai/cli.lock`, so each program keeps its own one-at-a-time rule.
+The page's lock is its own, `gui.lock` in the settings directory, so one
+settings directory serves one page. It also holds the workspace's
+`.foo-ai/launch.lock`, the same file the console program takes, so one workspace
+holds one session whichever program opened it.
 
 ## Flags
 
@@ -217,7 +219,7 @@ The page is a document plus a small JSON API. Every write is a `POST` with
 | `POST /api/channel/token` | `{"token": "..."}` writes `[channel] token` and keeps the url, and `{"token": ""}` clears the stored token and leaves the service. The answer is `{"ok": true, "token_set": true}`, where `token_set` says the file holds one. A token shorter than 16 characters, or one with a space inside it, is refused. |
 | `POST /api/provider` | `{"name": "..."}` switches provider while idle. |
 | `POST /api/provider/save` | `{"name": "...", "base_url": "...", "model": "...", "context_window": N, "api_key": "...", "chat_template_kwargs": {"reasoning_effort": "...", "thinking": true}}` writes that provider to the settings file and switches to it. An absent `api_key` keeps the stored key, and `""` clears it. An absent `chat_template_kwargs` keeps the body as it is, and a provider that sends none refuses one. |
-| `POST /api/workspace` | `{"path": "..."}` loads another workspace while idle. |
+| `POST /api/workspace` | `{"path": "..."}` loads another workspace while idle. A folder another session holds is refused, and the open folder stays. |
 | `POST /api/answer` | `{"answers": [{"id": "...", "selected": ["..."]}]}` answers a waiting `ask` question. |
 
 A refused request answers `{"ok": false, "error": "..."}`. The page polls

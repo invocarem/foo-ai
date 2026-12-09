@@ -41,7 +41,7 @@ from urllib.parse import parse_qs, urlsplit
 from foo_ai import __version__
 from foo_ai.config import ConfigError, load_channel_settings, load_page_workspace, user_config_path
 from foo_ai.gui.hub import KEEP_KEY, Hub
-from foo_ai.lock import FileLock
+from foo_ai.lock import FileLock, WorkspaceBusy
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 0
@@ -515,6 +515,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         try:
             hub.start()
+        except WorkspaceBusy as exc:
+            sys.stderr.write(f"{exc}\n")
+            return 1
         except ConfigError as exc:
             sys.stderr.write(f"{exc}\n")
             return 1

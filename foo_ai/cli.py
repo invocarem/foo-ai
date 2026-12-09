@@ -20,7 +20,7 @@ from foo_ai.config import (
     user_config_path,
     valid_topic,
 )
-from foo_ai.lock import FileLock
+from foo_ai.lock import WorkspaceBusy, lock_workspace
 from foo_ai.mcp import McpPool
 from foo_ai.notify import Notifier
 from foo_ai.session import Session
@@ -179,18 +179,16 @@ def main(argv: list[str] | None = None) -> int:
         sys.stderr.write("max_steps must be a positive integer\n")
         return 1
     workspace = Path(args.workspace).expanduser().resolve() if args.workspace else Path.cwd().resolve()
-    # One launch per workspace. A second one would share the transcript file
-    # and the model, so it is refused here rather than left to hang on its
-    # first prompt. The operating system releases the lock when this process
-    # exits, including after a crash, so the file left behind holds nothing.
-    lock = FileLock(workspace / ".foo-ai" / "cli.lock")
+    # One session per workspace. A second launch would share the transcript file
+    # and the model, so it is refused here rather than left to hang on its first
+    # prompt. The desktop page holds this same lock, so a folder holds one
+    # session whichever program opened it. The operating system releases the
+    # lock when this process exits, including after a crash, so the file left
+    # behind holds nothing.
     try:
-        acquired = lock.acquire()
-    except OSError as exc:
-        sys.stderr.write(f"cannot lock the workspace: {exc}\n")
-        return 1
-    if not acquired:
-        sys.stderr.write(f"Foo AI is already running in {workspace}\n")
+        lock = lock_workspace(workspace)
+    except WorkspaceBusy as exc:
+        sys.stderr.write(f"{exc}\n")
         return 1
     try:
         return _run(args, workspace)

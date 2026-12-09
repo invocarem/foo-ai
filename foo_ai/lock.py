@@ -1,15 +1,23 @@
-"""One process at a time, through a lock file the operating system releases.
+"""One session at a time, through a lock file the operating system releases.
 
-Two programs use this: the console program holds ``cli.lock`` in the workspace,
-and the desktop page holds ``gui.lock`` in the settings directory. The lock is
-an operating-system lock on one byte of the file, so it ends when the process
-ends, including a crash. A lock file left on disk is not a lock.
+Both programs use this. The console program and the desktop page hold
+``launch.lock`` in the workspace, so one folder holds one session whichever
+program opened it. The page also holds ``gui.lock`` in the settings directory,
+so one settings directory serves one page. The lock is an operating-system lock
+on one byte of the file, so it ends when the process ends, including a crash. A
+lock file left on disk is not a lock.
 """
 
 from __future__ import annotations
 
 import os
 from pathlib import Path
+
+LAUNCH_LOCK = "launch.lock"
+
+
+class WorkspaceBusy(Exception):
+    """The workspace's launch lock is held, or its file cannot be opened."""
 
 
 class FileLock:
@@ -41,6 +49,24 @@ class FileLock:
         self._handle = None
         if handle is not None:
             handle.close()
+
+
+def lock_workspace(workspace: Path) -> FileLock:
+    """Take ``<workspace>/.foo-ai/launch.lock``, or raise ``WorkspaceBusy``.
+
+    The message is the line both programs print, so a folder that already holds
+    a session says the same thing whichever program asked: the console program
+    writes it on standard error and exits 1, and the page writes it there too,
+    or answers a refused workspace switch with it.
+    """
+    lock = FileLock(Path(workspace) / ".foo-ai" / LAUNCH_LOCK)
+    try:
+        held = lock.acquire()
+    except OSError as exc:
+        raise WorkspaceBusy(f"cannot lock the workspace: {exc}") from None
+    if not held:
+        raise WorkspaceBusy(f"Foo AI is already running in {workspace}")
+    return lock
 
 
 def _open_lock(path: Path):

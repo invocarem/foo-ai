@@ -570,6 +570,21 @@ the next poll, and a typed line during that wait still runs. A `204` is an
 empty queue, not a failure. The error line does not contain the token or the
 URL. A failure does not end the session and does not change the exit code.
 
+## Two agents on one repository
+
+A workspace holds one session, console program or page, so two agents on one
+repository are two folders:
+
+```sh
+git worktree add ../repo-review -b review
+cp foo-ai.toml ../repo-review/     # git does not carry the launch file
+cd ../repo-review && foo-ai --config ../repo/cli.local.toml
+```
+
+Each worktree has its own transcript, lock, client id, and channel name, so the
+phone lists both and a command sent to one runs there only. Git will not check
+out one branch in two worktrees, so each agent works on its own branch.
+
 ### The desktop page
 
 `python -m foo_ai.gui --channel URL` joins the service as a client too, and the
