@@ -64,11 +64,11 @@ The words of a one-shot prompt are joined with single spaces, then stripped by `
 | `--no-verbose` | Print only the result summary, whatever the settings file stores. |
 | `--yes` | Run shell commands without waiting for confirmation, including a background start. It does not answer `ask`, and a stop does not ask. Turns the `[cli]` `yes` option on for this run. |
 | `--no-yes` | Ask before each shell command, whatever the settings file stores. |
-| `--notify` | Post to ntfy.sh when a request finishes, fails, or waits for you. Off unless this flag is passed. See [Notification](notification.md). |
-| `--no-notify` | Send nothing, which is the default. Passing both flags is an argparse error. |
-| `--channel URL` | Take the next interactive command from this service. Off unless this flag is passed. A one-shot run ignores it. See [Channel](channel.md). |
+| `--notify` | Post to ntfy.sh when a request finishes, fails, or waits for you. Turns the `[notify]` `enabled` option on for this run. See [Notification](notification.md). |
+| `--no-notify` | Send nothing, whatever the settings file stores. Passing both flags is an argparse error. |
+| `--channel URL` | Take the next interactive command from this service. The `[channel]` `url` in the settings file stands in when the flag is left off. A one-shot run ignores it. See [Channel](channel.md). |
 | `--channel-token TOKEN` | The bearer token for `--channel`. Otherwise `FOO_AI_CHANNEL_TOKEN`, then `[channel] token` in the settings file. |
-| `--config PATH` | The settings file the `[cli]` options, the `--notify` topic, and the `--channel` token are read from. Defaults to the user's configuration directory. It does not change where providers come from. |
+| `--config PATH` | The settings file the `[cli]` options, the `[notify]` switch and topic, and the `[channel]` url and token are read from. Defaults to the user's configuration directory. It does not change where providers come from. |
 | `--provider` | Named provider to use. See [Provider](provider.md). |
 | `--version` | Print `Foo AI 0.1.0` and exit 0. |
 
@@ -135,7 +135,7 @@ Startup order, after MCP connect:
 
 The interactive prompt is a newline, then `> `.
 
-A settings notice prints on standard error before the MCP servers start: a settings file that cannot be parsed prints its message once, whether or not `--notify` or `--channel` is passed, and the launch continues with no stored `[cli]` options and no notification. With `--notify`, a file that parsed but stores no valid topic prints `notification has no topic`. See [Notification](notification.md). With `--channel` on an interactive run, a URL that fails the check prints `channel url must start with http:// or https://`, and a missing token prints `channel has no token`. See [Channel](channel.md).
+A settings notice prints on standard error before the MCP servers start: a settings file that cannot be parsed prints its message once, whether or not a notification or a channel is on, and the launch continues with no stored `[cli]` options, no notification, and no channel. With notifications on, a file that parsed but stores no valid topic prints `notification has no topic`. See [Notification](notification.md). With a channel url from the flag or the table on an interactive run, a URL that fails the check prints `channel url must start with http:// or https://`, and a missing token prints `channel has no token`. See [Channel](channel.md).
 
 The CLI prints stream events. It does not print `ask`'s return value a second time. The stop notice is delivered as one content event so it still appears.
 

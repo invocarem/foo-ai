@@ -464,24 +464,29 @@ failure names the status code.
 
 ## The console program
 
-`--channel URL` turns the channel on for an interactive run. The URL must use
-`http` or `https` and must name a host. It must not carry a user or a password.
-The token is resolved in this order: `--channel-token`, then
-`FOO_AI_CHANNEL_TOKEN`, then `[channel] token` in the settings file `--config`
-names. Without `--config`, that file is the one in the user's configuration
-directory, the same file as `[cli]` and `[notify]`.
+`--channel URL` turns the channel on for an interactive run, and `[channel] url`
+in the settings file stands in when the flag is left off, so
+`foo-ai --config cli.local.toml` joins the service that table names. A named
+flag wins for that run. The URL must use `http` or `https` and must name a host.
+It must not carry a user or a password. The token is resolved in this order:
+`--channel-token`, then `FOO_AI_CHANNEL_TOKEN`, then `[channel] token` in the
+settings file `--config` names. Without `--config`, that file is the one in the
+user's configuration directory, the same file as `[cli]` and `[notify]`.
 
 ```toml
 [channel]
+url = "http://127.0.0.1:8832"
 token = "a-token-of-sixteen"
 ```
 
-Only a string of at least 16 characters with no whitespace counts. Any other
-value counts as empty, so a hand-edited file never stops a launch. The program
-reads `token` and does not write the table. The URL is the flag, because a
-quick-tunnel name changes and the token does not. The desktop page reads the
-same table, saves `url` there when it joins a service, and is described under
-[The desktop page](#the-desktop-page).
+Only a string of at least 16 characters with no whitespace counts as a token.
+Any other value counts as empty, so a hand-edited file never stops a launch. An
+empty `url`, or one of spaces, counts as absent and leaves the channel off
+without a line. The program reads `url` and `token` and does not write the
+table. The desktop page reads the same table, saves `url` there when it joins a
+service, and is described under [The desktop page](#the-desktop-page). Because
+the page saves what it joins, a console launch without `--channel` follows that
+saved url too.
 
 The name always comes from the service: a slot from `1` to the slot count,
 handed out by `POST /connect`. The program sends the id it keeps in
@@ -494,12 +499,13 @@ new one, and retries. A service with every slot held prints
 
 A URL that fails the check prints `channel url must start with http:// or https://`
 on standard error, and the run continues with the channel off. A run with no
+url from the flag or the table prints nothing and stays off. A run with no
 token from any of the three places prints `channel has no token` and continues
 with the channel off. Those lines are printed before the MCP servers start. A
 settings file that cannot be parsed still prints its own error once; the flag
-and the environment variable can still supply the token. A one-shot run does
-not read the channel, does not check the URL or the token, and prints none of
-those lines.
+can still supply the url, and the flag and the environment variable can still
+supply the token. A one-shot run does not read the channel, does not check the
+URL or the token, and prints none of those lines.
 
 At the `>` prompt the program waits for a typed line and for the service.
 A typed line that is already waiting runs first. Otherwise it calls

@@ -2558,7 +2558,7 @@ class CliNotifyTests(unittest.TestCase):
 
     def test_notify_flags_and_the_default(self):
         parser = build_parser()
-        self.assertFalse(parser.parse_args([]).notify)
+        self.assertIsNone(parser.parse_args([]).notify)
         self.assertTrue(parser.parse_args(["--notify"]).notify)
         self.assertFalse(parser.parse_args(["--no-notify"]).notify)
         self.assertIsNone(parser.parse_args([]).config)
@@ -2567,6 +2567,23 @@ class CliNotifyTests(unittest.TestCase):
             with self.assertRaises(SystemExit) as caught:
                 parser.parse_args(["--notify", "--no-notify"])
         self.assertEqual(caught.exception.code, 2)
+
+    def test_the_notify_switch_is_the_flag_then_the_settings_file(self):
+        from foo_ai.cli import _notify_enabled
+
+        parser = build_parser()
+        stored = {"enabled": True, "topic": "foo-abc"}
+        self.assertTrue(_notify_enabled(parser.parse_args([]), stored))
+        self.assertFalse(
+            _notify_enabled(parser.parse_args([]), {"enabled": False, "topic": "foo-abc"})
+        )
+        self.assertFalse(_notify_enabled(parser.parse_args([]), None))
+        self.assertFalse(_notify_enabled(parser.parse_args(["--no-notify"]), stored))
+        self.assertTrue(
+            _notify_enabled(
+                parser.parse_args(["--notify"]), {"enabled": False, "topic": "foo-abc"}
+            )
+        )
 
     def test_make_notifier_is_off_without_the_flag(self):
         from foo_ai.cli import make_notifier
@@ -2989,6 +3006,53 @@ class CliNotifyTests(unittest.TestCase):
                 )
         self.assertEqual(code, 0, stderr.getvalue())
         self.assertEqual(sent, [("foo-abc", "Foo AI is ready", "hi", "white_check_mark")])
+
+    def test_a_stored_enabled_posts_without_the_flag(self):
+        def reply(body, requests):
+            return 200, "text/event-stream", sse(
+                json.dumps({"choices": [{"delta": {"content": "Done."}}]})
+            )
+
+        def run(flags: list[str]) -> list[tuple]:
+            """One launch in its own workspace, and what it sent to ntfy.sh."""
+            server = HttpScript(reply)
+            port = server.start_and_port()
+            self.addCleanup(server.stop)
+            sent: list[tuple] = []
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as empty:
+                settings = Path(directory) / "cli.local.toml"
+                settings.write_text(
+                    '[notify]\nenabled = true\ntopic = "foo-abc"\n',
+                    encoding="utf-8",
+                    newline="\n",
+                )
+                env = {
+                    "FOO_AI_CONFIG_DIR": empty,
+                    "FOO_AI_BASE_URL": f"http://127.0.0.1:{port}/v1",
+                    "FOO_AI_MODEL": "test-model",
+                }
+                with mock.patch.dict(os.environ, env), mock.patch(
+                    "foo_ai.notify.post_ntfy", side_effect=lambda *args: sent.append(args)
+                ), mock.patch("sys.stdout", stdout), mock.patch("sys.stderr", stderr):
+                    code = main(
+                        [
+                            *flags,
+                            "--config",
+                            str(settings),
+                            "--workspace",
+                            directory,
+                            "hi",
+                        ]
+                    )
+            self.assertEqual(code, 0, stderr.getvalue())
+            return sent
+
+        self.assertEqual(
+            run([]), [("foo-abc", "Foo AI is ready", "hi", "white_check_mark")]
+        )
+        self.assertEqual(run(["--no-notify"]), [])
 
 
 class CliIntegrationTests(unittest.TestCase):

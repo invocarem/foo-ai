@@ -124,20 +124,23 @@ def build_parser() -> argparse.ArgumentParser:
         "--notify",
         dest="notify",
         action="store_true",
-        help="post to ntfy.sh when a request finishes, fails, or waits for you",
+        default=None,
+        help="post to ntfy.sh when a request finishes, fails, or waits for you "
+        "(the [notify] enabled setting)",
     )
     notify.add_argument(
         "--no-notify",
         dest="notify",
         action="store_false",
-        help="post nothing (the default)",
+        help="post nothing, whatever the settings file stores",
     )
-    parser.set_defaults(notify=False)
+    parser.set_defaults(notify=None)
     parser.add_argument(
         "--channel",
         default=None,
         metavar="URL",
-        help="take the next interactive command from this service",
+        help="take the next interactive command from this service "
+        "(else the [channel] url setting)",
     )
     parser.add_argument(
         "--channel-token",
@@ -149,8 +152,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--config",
         default=None,
         metavar="PATH",
-        help="settings file the [cli] options, the --notify topic, and the "
-        "--channel token are read from (default: the user's config directory)",
+        help="settings file the [cli] options, the [notify] switch and topic, "
+        "and the [channel] url and token are read from "
+        "(default: the user's config directory)",
     )
     parser.add_argument("--provider", default=None)
     parser.add_argument("--version", action="store_true")
@@ -219,14 +223,16 @@ def _run(args, workspace: Path) -> int:
     yes = stored["yes"] if args.yes is None else args.yes
     notifier = None
     if notify_settings is not None:
-        notifier = make_notifier(args.notify, args.config, notify_settings)
+        notifier = make_notifier(
+            _notify_enabled(args, notify_settings), args.config, notify_settings
+        )
     # A one-shot run does not read the channel, so it neither checks the URL
     # nor prints a channel line. An interactive run reports a bad URL or a
     # missing token before any MCP server starts.
     channel = None
     if not args.prompt:
         channel = make_channel(
-            args.channel,
+            _channel_url(args, channel_settings),
             _channel_token(args, channel_settings),
             _channel_label(workspace),
             workspace,
@@ -291,12 +297,13 @@ def make_notifier(
 ) -> Notifier | None:
     """The phone sender for this run, or ``None`` when it stays quiet.
 
-    ``--notify`` is the switch, and the topic is the one the page stores, so a
-    phone is subscribed once for both programs. ``--config`` names that settings
-    file, the same way the page's flag does; without it the user's configuration
-    directory is read. A file that cannot be read, or one with no valid topic,
-    leaves the run without notifications and prints one line: a notification
-    problem never fails the request.
+    ``enabled`` is the switch in force: ``--notify`` or ``--no-notify`` when
+    one was named, and ``[notify] enabled`` otherwise. The topic is the one the
+    page stores, so a phone is subscribed once for both programs. ``--config``
+    names that settings file, the same way the page's flag does; without it the
+    user's configuration directory is read. A file that cannot be read, or one
+    with no valid topic, leaves the run without notifications and prints one
+    line: a notification problem never fails the request.
 
     ``settings`` is the ``[notify]`` table a launch already read, so the file is
     parsed once; without it the file named by ``config`` is read here.
@@ -575,6 +582,29 @@ def _flush_output(agent: Agent, channel: ChannelClient | None) -> None:
     text = take()
     if text:
         channel.publish("assistant", text)
+
+
+def _notify_enabled(args, settings: dict | None) -> bool:
+    """The phone switch: the flag, then the settings file's ``enabled``."""
+    if args.notify is not None:
+        return bool(args.notify)
+    if settings is None:
+        return False
+    return settings.get("enabled") is True
+
+
+def _channel_url(args, settings: dict | None) -> str | None:
+    """The channel url: the flag, then the settings file.
+
+    ``None`` means neither names one, which leaves the channel off without a
+    word. A saved url that is empty or only spaces counts as absent.
+    """
+    if args.channel is not None:
+        return args.channel
+    if settings is None:
+        return None
+    url = settings.get("url", "")
+    return url if isinstance(url, str) and url.strip() else None
 
 
 def _channel_token(args, settings: dict | None) -> str:

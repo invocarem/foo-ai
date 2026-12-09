@@ -1416,6 +1416,41 @@ class CliTests(unittest.TestCase):
             ChannelClient("http://127.0.0.1:8765/", TOKEN).url, "http://127.0.0.1:8765"
         )
 
+    def test_a_stored_url_is_the_default_and_the_flag_wins(self):
+        from foo_ai.cli import _channel_url
+
+        parser = build_parser()
+        stored = {"url": "http://127.0.0.1:8832", "token": TOKEN}
+        self.assertEqual(_channel_url(parser.parse_args([]), stored), "http://127.0.0.1:8832")
+        self.assertIsNone(_channel_url(parser.parse_args([]), {"url": "", "token": TOKEN}))
+        self.assertIsNone(_channel_url(parser.parse_args([]), {"url": "   ", "token": TOKEN}))
+        self.assertIsNone(_channel_url(parser.parse_args([]), None))
+        named = parser.parse_args(["--channel", "https://name.trycloudflare.com"])
+        self.assertEqual(_channel_url(named, stored), "https://name.trycloudflare.com")
+
+    def test_a_stored_url_joins_without_the_channel_flag(self):
+        from foo_ai.cli import main as cli_main
+
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as home:
+            workspace = Path(directory)
+            settings = workspace / "cli.local.toml"
+            settings.write_text(
+                f'[channel]\nurl = "http://127.0.0.1:8832"\ntoken = "{TOKEN}"\n',
+                encoding="utf-8",
+                newline="\n",
+            )
+            calls: list[tuple] = []
+            stderr = io.StringIO()
+            with mock.patch.dict(os.environ, {"FOO_AI_CONFIG_DIR": home}), mock.patch(
+                "foo_ai.cli.make_channel",
+                side_effect=lambda url, token, label, ws: calls.append((url, token)),
+            ), mock.patch("sys.stdin", io.StringIO("/exit\n")), mock.patch(
+                "sys.stdout", io.StringIO()
+            ), mock.patch("sys.stderr", stderr):
+                code = cli_main(["--config", str(settings), "--workspace", str(workspace)])
+        self.assertEqual(code, 0, stderr.getvalue())
+        self.assertEqual(calls, [("http://127.0.0.1:8832", TOKEN)])
+
     def test_the_settings_file_stores_a_long_token_and_ignores_a_short_one(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "foo-ai.toml"

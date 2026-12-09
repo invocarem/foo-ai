@@ -374,7 +374,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--channel",
         default=None,
         metavar="URL",
-        help="join this channel service, so a phone can send commands to this session",
+        help="join this channel service, so a phone can send commands to this "
+        "session (else the [channel] url setting)",
     )
     parser.add_argument(
         "--channel-token",

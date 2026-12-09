@@ -2722,7 +2722,8 @@ def make_channel(
 
     A URL that fails the check, or a token that is too short or contains
     whitespace, prints one line on standard error and leaves the run without
-    a channel. ``url`` of ``None`` is the flag left off, and prints nothing.
+    a channel. ``url`` of ``None`` is neither the flag nor ``[channel] url``
+    naming one, and prints nothing.
     The service hands out the name and the run prints the name it took; a
     service with every slot held prints one line and leaves the run without a
     channel. ``workspace`` is where the client id is kept, so the same

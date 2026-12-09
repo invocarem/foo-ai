@@ -23,6 +23,6 @@ Python 3.11 or newer. The running program has no third-party dependencies. Parse
 
 [GUI](gui.md) is an addition beside that fixed behavior, not part of it. `python -m foo_ai.gui` serves one HTML document on the loopback interface and drives the same agent, with the same transcript file and the same tools. The CLI's flags, printed text, and exit codes are unchanged.
 
-[Notification](notification.md) is an addition beside the page. When it is on, the page posts to ntfy.sh so a phone subscribed to the topic can show that a request finished, failed, or is waiting. The console program sends the same messages only with `--notify`, which is off by default.
+[Notification](notification.md) is an addition beside the page. When it is on, the page posts to ntfy.sh so a phone subscribed to the topic can show that a request finished, failed, or is waiting. The console program sends the same messages when `--notify` is passed or `[notify] enabled = true` is stored, and `--no-notify` turns it off for one run.
 
 [Channel](channel.md) is an addition beside the console program and the desktop page. A service on one computer holds commands a phone submits. `--channel URL` makes an interactive session take the next command from that service, in a terminal or in the desktop window, and a one-shot run ignores it. The same service holds an `ask` question and its answer, so the phone can answer a question the console program is blocked on.

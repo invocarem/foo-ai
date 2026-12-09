@@ -8,8 +8,8 @@ settings file, so the phone is subscribed once.
 
 The computer being muted is the reason this exists. The page sends while its
 setting is on, including when its window is in front, and focus does not gate
-it. The console program sends only when `--notify` is passed; the default is
-`--no-notify`.
+it. The console program sends while `--notify` is passed or the settings file
+stores `[notify] enabled = true`, and `--no-notify` turns it off for one run.
 
 ## The topic
 
@@ -46,8 +46,10 @@ enabled = true
 topic = "foo-ai-quiet-otter-lantern"
 ```
 
-The console program reads `topic` from this table. `enabled` is the page's
-switch, and `--notify` is the console program's.
+The console program reads `topic` from this table, and `enabled` is the switch
+for both programs: the page sends while it is true, and a console launch sends
+unless `--no-notify` is passed. `--notify` turns it on for one run whatever the
+file stores.
 
 A missing file, a missing table, or a value of the wrong shape leaves the
 setting off and the topic empty, and a launch still succeeds. Only the TOML
@@ -63,8 +65,9 @@ another host.
 ## When a message is sent
 
 One message per moment. The page sends while `enabled` is true and the stored
-topic is valid. The console program sends while `--notify` is passed and the
-topic is valid. Neither waits for ntfy.sh: the POST runs on its own thread,
+topic is valid. The console program sends while the switch is on — `--notify`,
+or `--no-notify` left off with `enabled = true` stored — and the topic is
+valid. Neither waits for ntfy.sh: the POST runs on its own thread,
 with a 10 second timeout, and it is not retried. A one-shot run ends as soon
 as the answer prints, so it gives the last message up to 3 seconds to land
 before the process exits.
@@ -98,16 +101,19 @@ refused with `notification has no topic`.
 ## The console program
 
 `--notify` turns the messages on for that run and `--no-notify` turns them
-off. The default is off: a stored `enabled = true` does not turn the console
-program on. The topic is the stored one, and `--config PATH` names the
-settings file it is read from, as the page's flag does; without it the user's
-configuration directory is read. The four moments are the ones in the table
-above, with the prompt or the slash command as the `ready` body.
+off, and the switch in force is the flag when one is named and `[notify]
+enabled` otherwise. So a stored `enabled = true` sends on every console launch
+that does not name `--no-notify`, and a file with no `[notify]` table or
+`enabled = false` sends nothing unless `--notify` is passed. The topic is the
+stored one, and `--config PATH` names the settings file it is read from, as the
+page's flag does; without it the user's configuration directory is read. The
+four moments are the ones in the table above, with the prompt or the slash
+command as the `ready` body.
 
-`--notify` with no valid stored topic sends nothing and prints
+A run with the switch on and no valid stored topic sends nothing and prints
 `notification has no topic` on standard error, once, before the banner. A
-settings file that cannot be read prints its message instead. Neither fails
-the run.
+settings file that cannot be read prints its message instead, and leaves the
+console program quiet. Neither fails the run.
 
 A send that fails prints one line on standard error in the page's words,
 `notification failed: ...`. `/exit`, `/quit`, `/reset`, `/jobs`, and `/stop`

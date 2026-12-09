@@ -104,9 +104,9 @@ The workspace used by every tool is that resolved path. `foo-ai.toml` is read fr
 
 Every launch reads the `[cli]` table of the settings file `--config` names, or of the user's configuration directory, before the first request: `thinking`, `verbose`, and `yes` are the values the three turn flags fall back to, and a flag named on the command line wins either way. A file that cannot be parsed, or a table of the wrong shape, prints one line and the launch still runs on its flags. See [Agent loop](agent-loop.md).
 
-With `--notify`, the launch reads the `[notify]` topic from the same settings file before the MCP servers start, and prints `notification has no topic` on standard error when there is no valid one. See [Notification](notification.md).
+A launch reads the `[notify]` switch and topic from the same settings file before the MCP servers start, and prints `notification has no topic` on standard error when the switch is on and there is no valid topic. See [Notification](notification.md).
 
-With `--channel URL`, an interactive launch reads the channel token from `--channel-token`, then `FOO_AI_CHANNEL_TOKEN`, then `[channel] token` in that same settings file, before the MCP servers start. A URL that fails the check prints `channel url must start with http:// or https://`. A missing token prints `channel has no token`. A one-shot run ignores `--channel`. See [Channel](channel.md).
+An interactive launch reads the channel url from `--channel`, then `[channel] url`, and the channel token from `--channel-token`, then `FOO_AI_CHANNEL_TOKEN`, then `[channel] token` in that same settings file, before the MCP servers start. A URL that fails the check prints `channel url must start with http:// or https://`. A missing token prints `channel has no token`. A one-shot run ignores the channel. See [Channel](channel.md).
 
 ## What the model must see
 

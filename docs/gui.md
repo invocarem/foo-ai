@@ -50,7 +50,7 @@ CLI's `.foo-ai/cli.lock`, so each program keeps its own one-at-a-time rule.
 | `--yes` | Run shell commands without asking, including a background start. The page can toggle it. A stop does not ask. |
 | `--host ADDR` | Address to serve on. Defaults to `127.0.0.1`. |
 | `--port PORT` | Port to serve on. `0` asks the system for a free one, which is the default. |
-| `--channel URL` | Join that channel service, so a phone can send commands to this session. See [Channel](#channel). |
+| `--channel URL` | Join that channel service, so a phone can send commands to this session. Without the flag the saved `[channel] url` is joined. See [Channel](#channel). |
 | `--channel-token TOKEN` | The channel bearer token. Without the flag it is `FOO_AI_CHANNEL_TOKEN`, then `[channel] token` in the settings file, which the Channel block in settings writes. |
 | `--read-timeout SECONDS` | Give up on a round that sends nothing for this long. Defaults to 300; `0` waits forever. |
 | `--no-browser` | Do not open the page in a browser. |
@@ -159,8 +159,9 @@ left pane.
 The same sheet has a **Notification** block under the provider. It turns on a
 phone message through ntfy.sh and holds the topic the phone subscribes to. A
 blank topic makes a new three-word one that the field then shows, so the phone
-can be subscribed to it. The topic is shared: `foo-ai --notify` reads it from
-the same settings file, and `--config` names that file for either program.
+can be subscribed to it. The topic is shared: `foo-ai` reads it from the same
+settings file, with `--notify` or a stored `enabled = true` turning the messages
+on, and `--config` names that file for either program.
 When a message is sent, and the POST itself, are specified in
 [Notification](notification.md).
 
