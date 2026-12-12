@@ -149,6 +149,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="bearer token for --channel (else FOO_AI_CHANNEL_TOKEN, else [channel] token)",
     )
     parser.add_argument(
+        "--read-timeout",
+        type=float,
+        default=300.0,
+        metavar="SECONDS",
+        help="give up on a round that sends nothing for this long; 0 waits forever (default: 300)",
+    )
+    parser.add_argument(
         "--config",
         default=None,
         metavar="PATH",
@@ -177,6 +184,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.max_steps is not None and args.max_steps <= 0:
         sys.stderr.write("max_steps must be a positive integer\n")
+        return 1
+    if args.read_timeout < 0:
+        sys.stderr.write("read_timeout must be zero or a positive number of seconds\n")
         return 1
     workspace = Path(args.workspace).expanduser().resolve() if args.workspace else Path.cwd().resolve()
     # One session per workspace. A second launch would share the transcript file
@@ -258,6 +268,10 @@ def _run(args, workspace: Path) -> int:
         sink = CliSink(thinking, verbose)
         if channel is not None:
             sink = TranscriptSink(sink)
+        # A round that stops sending bytes fails instead of holding the prompt
+        # forever, which is what a stalled model server leaves behind: a console
+        # that takes no command, a channel that answers, and Ctrl-C twice as the
+        # only way out. The page bounds the same round with its own flag.
         agent = Agent(
             provider=config.provider,
             session=session,
@@ -270,7 +284,10 @@ def _run(args, workspace: Path) -> int:
                 decisions=session.decisions,
                 shell_dots=_write_shell_dots,
             ),
-            client=Client(config.provider),
+            client=Client(
+                config.provider,
+                timeout=None if args.read_timeout == 0 else args.read_timeout,
+            ),
             sink=sink,
             max_steps=args.max_steps if args.max_steps is not None else config.max_steps,
         )

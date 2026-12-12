@@ -71,7 +71,13 @@ def clean_env(extra: dict | None = None) -> dict:
     return env
 
 
-def run_cli(args: list[str], cwd: Path, stdin: str | None = None, env: dict | None = None):
+def run_cli(
+    args: list[str],
+    cwd: Path,
+    stdin: str | None = None,
+    env: dict | None = None,
+    timeout: float | None = None,
+):
     return subprocess.run(
         [sys.executable, "-m", "foo_ai", *args],
         cwd=cwd,
@@ -80,6 +86,7 @@ def run_cli(args: list[str], cwd: Path, stdin: str | None = None, env: dict | No
         text=True,
         encoding="utf-8",
         env=clean_env(env),
+        timeout=timeout,
     )
 
 
@@ -207,6 +214,7 @@ def sse(*events: str) -> bytes:
 class PackageTests(unittest.TestCase):
     def test_version_and_prompt(self):
         self.assertIsNone(build_parser().get_default("max_steps"))
+        self.assertEqual(build_parser().get_default("read_timeout"), 300.0)
         self.assertEqual(__version__, "0.1.0")
         self.assertFalse(SYSTEM_PROMPT.endswith("\n"))
         self.assertTrue(SYSTEM_PROMPT.startswith("You are Foo AI, a coding agent.\n"))
@@ -229,6 +237,11 @@ class PackageTests(unittest.TestCase):
         result = run_cli(["--max-steps", "0"], Path(tempfile.mkdtemp()))
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stderr, "max_steps must be a positive integer\n")
+        result = run_cli(["--read-timeout", "-1"], Path(tempfile.mkdtemp()))
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(
+            result.stderr, "read_timeout must be zero or a positive number of seconds\n"
+        )
 
     def test_workspace_config_error_exits_before_banner(self):
         with tempfile.TemporaryDirectory() as launch, tempfile.TemporaryDirectory() as workspace:
@@ -3144,6 +3157,75 @@ class CliIntegrationTests(unittest.TestCase):
         self.assertEqual(failed.returncode, 1)
         self.assertIn("cannot reach ", failed.stderr)
         self.assertNotIn("\n\n", failed.stdout[-2:])
+
+    def test_a_stalled_round_ends_and_the_prompt_returns(self):
+        """A stream that stops sending bytes fails, so the next line still runs."""
+        stall = threading.Event()
+
+        class Stalling(BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                self.rfile.read(length)
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                try:
+                    self.wfile.write(
+                        b'data: {"choices": [{"delta": {"reasoning_content": "thinking"}}]}\n\n'
+                    )
+                    self.wfile.flush()
+                except OSError:
+                    return
+                stall.wait(60)
+
+            def log_message(self, fmt, *args):
+                return
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Stalling)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+
+        def finish():
+            stall.set()
+            server.shutdown()
+            server.server_close()
+
+        self.addCleanup(finish)
+        port = server.server_address[1]
+        with tempfile.TemporaryDirectory() as directory:
+            started = time.monotonic()
+            result = run_cli(
+                ["--read-timeout", "0.5"],
+                Path(directory),
+                stdin="hi\n/exit\n",
+                env={"FOO_AI_BASE_URL": f"http://127.0.0.1:{port}/v1"},
+                timeout=60,
+            )
+            elapsed = time.monotonic() - started
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("cannot reach ", result.stderr)
+        self.assertIn("timed out", result.stderr)
+        self.assertNotIn("Interrupted.", result.stdout)
+        self.assertLess(elapsed, 40)
+
+    def test_a_zero_read_timeout_waits_and_still_answers(self):
+        def reply(body, requests):
+            return 200, "text/event-stream", sse(
+                json.dumps({"choices": [{"delta": {"content": "Hi"}}]})
+            )
+
+        server = HttpScript(reply)
+        port = server.start_and_port()
+        self.addCleanup(server.stop)
+        with tempfile.TemporaryDirectory() as directory:
+            result = run_cli(
+                ["--read-timeout", "0", "say hi"],
+                Path(directory),
+                env={"FOO_AI_BASE_URL": f"http://127.0.0.1:{port}/v1"},
+                timeout=60,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Hi", result.stdout)
+        self.assertNotIn("cannot reach ", result.stderr)
 
     def test_shell_is_skipped_when_stdin_is_not_a_terminal(self):
         def reply(body, requests):

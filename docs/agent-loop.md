@@ -22,6 +22,8 @@ A non-positive `--max-steps` performs no model call, including no closing round.
 
 A provider error raises `ChatError` from the round that failed. Text already streamed is not saved, and no partial assistant message is stored. The user message for this request is already on disk. There is no automatic retry. See [Provider](provider.md) for the error text.
 
+A round that sends nothing for `--read-timeout` seconds fails that way instead of waiting forever, so a model server that stalled cannot hold the prompt. The error text is `cannot reach {url}: {reason}`. The console program prints it as usual and the prompt returns, so the next typed line or channel command runs; the page writes it into the transcript. Without the bound, a stalled round keeps the session busy: the channel still answers, the page still shows `Foo is working.`, and every command waits behind a turn that never ends. `--read-timeout 0` restores the unbounded wait.
+
 Ctrl-C during a tool aborts the remaining tools in that turn. The assistant message is already saved. The next request closes any tool call that has no result. See [Session](session.md).
 
 ## System prompt
@@ -68,6 +70,7 @@ The words of a one-shot prompt are joined with single spaces, then stripped by `
 | `--no-notify` | Send nothing, whatever the settings file stores. Passing both flags is an argparse error. |
 | `--channel URL` | Take the next interactive command from this service. The `[channel]` `url` in the settings file stands in when the flag is left off. A one-shot run ignores it. See [Channel](channel.md). |
 | `--channel-token TOKEN` | The bearer token for `--channel`. Otherwise `FOO_AI_CHANNEL_TOKEN`, then `[channel] token` in the settings file. |
+| `--read-timeout SECONDS` | Give up on a round that sends nothing for this long. Defaults to 300; `0` waits forever. |
 | `--config PATH` | The settings file the `[cli]` options, the `[notify]` switch and topic, and the `[channel]` url and token are read from. Defaults to the user's configuration directory. It does not change where providers come from. |
 | `--provider` | Named provider to use. See [Provider](provider.md). |
 | `--version` | Print `Foo AI 0.1.0` and exit 0. |

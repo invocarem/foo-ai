@@ -81,7 +81,7 @@ model = "deepseek-flash"
 
 ## Request
 
-Each completion is a streaming `POST` with no socket timeout. The client follows HTTP redirects. Headers are `Content-Type: application/json`, `Accept: text/event-stream`, and, when the API key is non-empty, `Authorization: Bearer {key}`.
+Each completion is a streaming `POST`. The socket read is bounded by the caller's stall bound: `--read-timeout` on the console program and on the page, 300 seconds unless the flag says otherwise, and `0` waits forever. A round that sends nothing for that long raises `ChatError` with `cannot reach {url}: {reason}`. The client follows HTTP redirects. Headers are `Content-Type: application/json`, `Accept: text/event-stream`, and, when the API key is non-empty, `Authorization: Bearer {key}`.
 
 Build the JSON object in this order. A later step overwrites an earlier key of the same name. `extra_body` is a shallow update: a nested table replaces that key, it does not merge into it.
 
