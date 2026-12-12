@@ -1357,6 +1357,53 @@ class ToolTests(unittest.TestCase):
         self.assertEqual(denied.run("shell", {"command": "echo hi"}), "error: command not approved")
         self.assertEqual(self.box.run("shell", {"command": "  "}), "error: command is required")
 
+    def test_a_foreground_command_cannot_read_the_prompt(self):
+        """The command's standard input is empty, and it has no terminal to open."""
+        result = self.box.run(
+            "shell",
+            {
+                "command": f"\"{sys.executable}\" -c "
+                "\"import sys; print(repr(sys.stdin.read()), end='')\""
+            },
+        )
+        self.assertEqual(result, "''\n[exit 0]")
+
+    def test_a_foreground_command_is_started_like_a_background_one(self):
+        seen: dict = {}
+        real = subprocess.Popen
+
+        def spy(*args, **kwargs):
+            if not seen:
+                seen.update(kwargs)
+            return real(*args, **kwargs)
+
+        with mock.patch("foo_ai.tools.subprocess.Popen", side_effect=spy):
+            self.assertEqual(self.box.run("shell", {"command": "echo hi"}), "hi\n[exit 0]")
+        self.assertEqual(seen.get("stdin"), subprocess.DEVNULL)
+        self.assertTrue(seen.get("close_fds"))
+        if os.name == "nt":
+            self.assertEqual(seen.get("creationflags"), subprocess.CREATE_NEW_PROCESS_GROUP)
+        else:
+            self.assertTrue(seen.get("start_new_session"))
+
+    @unittest.skipIf(os.name == "nt", "process groups are POSIX-only")
+    def test_a_timed_out_command_stops_its_whole_group(self):
+        marker = self.workspace / "child.pid"
+        command = f"sh -c 'sleep 30 & echo $! > {marker}; wait'"
+        with mock.patch("foo_ai.tools.SHELL_TIMEOUT_SECONDS", 1):
+            result = self.box.run("shell", {"command": command})
+        self.assertIn("timed out after 1 seconds", result)
+        pid = int(marker.read_text(encoding="utf-8").strip())
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            try:
+                os.kill(pid, 0)
+            except OSError:
+                break
+            time.sleep(0.05)
+        else:
+            self.fail(f"the command's child {pid} outlived the timeout")
+
     def test_shell_wait_dots_fill_on_exit_and_on_the_limit(self):
         fast_dots: list[str] = []
         fast = Toolbox(self.workspace, confirm=lambda command: True, shell_dots=fast_dots.append)

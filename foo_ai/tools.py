@@ -1105,15 +1105,26 @@ class Toolbox:
         return SHELL_DOTS
 
     def execute_shell(self, command: str) -> str:
-        proc = subprocess.Popen(
-            command,
-            shell=True,
-            cwd=str(self.workspace),
-            env=os.environ.copy(),
-            stdin=None,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
+        # The command runs the way a background one does: empty standard input
+        # and a process group of its own. Output is captured into pipes, so a
+        # command that prompts has nothing to talk to anyway, and one that read
+        # the terminal instead would take the prompt's keyboard — or open
+        # /dev/tty, as ssh and sudo do — leaving the console deaf until Ctrl-C.
+        kwargs = {
+            "shell": True,
+            "cwd": str(self.workspace),
+            "env": os.environ.copy(),
+            "stdin": subprocess.DEVNULL,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.PIPE,
+            "close_fds": True,
+        }
+        if os.name == "nt":
+            kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+        else:
+            kwargs["start_new_session"] = True
+        proc = subprocess.Popen(command, **kwargs)
+        pgid = proc.pid if os.name != "nt" else None
         shown = 0
         step = SHELL_TIMEOUT_SECONDS / SHELL_DOTS
         deadline = time.monotonic() + SHELL_TIMEOUT_SECONDS
@@ -1135,7 +1146,7 @@ class Toolbox:
                     if deadline - time.monotonic() > 0:
                         shown = self._shell_mark(shown, False)
         except KeyboardInterrupt:
-            _stop_process(proc)
+            _stop_process(proc, group=True, pgid=pgid)
             try:
                 proc.communicate(timeout=1)
             except Exception:
@@ -1143,7 +1154,7 @@ class Toolbox:
             raise
         self._shell_mark(shown, True)
         if timed_out:
-            _stop_process(proc)
+            _stop_process(proc, group=True, pgid=pgid)
             try:
                 proc.communicate(timeout=5)
             except subprocess.TimeoutExpired:
