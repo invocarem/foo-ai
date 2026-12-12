@@ -555,6 +555,13 @@ keeps serving the channel until `/exit` arrives on it or Ctrl-C is pressed, so
 `printf 'run the tests\n' | foo-ai --channel …` runs that line and then stays
 connected.
 
+One thread reads standard input for the whole run, and every prompt that needs a
+line asks that thread instead of the stream: the approval bar `[y/N/a] ` and a
+typed answer to an `ask` question whose publish the service refused included. A
+second reader would wait on the lock the first one holds for as long as its read
+blocks, and Ctrl-C cannot break that wait, so the session would hang with no way
+back to the prompt.
+
 A poll that fails prints one line on standard error and keeps the prompt:
 
 | Failure | Line |

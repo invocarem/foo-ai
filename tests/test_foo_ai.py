@@ -2459,6 +2459,30 @@ class CliConfirmationTests(unittest.TestCase):
                 if text == "":
                     self.assertTrue(stdout.getvalue().endswith("[y/N/a] \n"))
 
+    def test_an_approval_reads_the_keyboard_through_the_channel_reader(self):
+        """A second reader would wait on the lock the channel's thread holds.
+
+        The channel's thread is the run's one reader of standard input, so the
+        approval bar must ask it for the line. Reading the stream here instead
+        would wait forever, with Ctrl-C unable to break the wait.
+        """
+        from types import SimpleNamespace
+
+        class Unreadable(self.Tty):
+            def readline(self, *args):
+                raise AssertionError("the approval read the stream the reader holds")
+
+        def channel(line):
+            return SimpleNamespace(
+                typed_line=lambda: line, mark_waiting=lambda waiting: None
+            )
+
+        stdout = io.StringIO()
+        self.assertTrue(Confirmer(False, Unreadable(""), stdout, channel=channel("y"))("ls"))
+        self.assertIn("\n$ ls\n[y/N/a] ", stdout.getvalue())
+        self.assertFalse(Confirmer(False, Unreadable(""), io.StringIO(), channel=channel(None))("ls"))
+        self.assertFalse(Confirmer(False, Unreadable(""), io.StringIO(), channel=channel("n"))("ls"))
+
     def test_interactive_resets_auto_between_requests(self):
         from types import SimpleNamespace
         from foo_ai.cli import _interactive
@@ -2904,6 +2928,48 @@ class CliNotifyTests(unittest.TestCase):
         self.assertEqual(channel.typed, [])
         with mock.patch("sys.stdin", io.StringIO("")), mock.patch("sys.stdout", io.StringIO()):
             self.assertIsNone(make_asker(None, channel)(questions))
+
+    def test_a_refused_publish_reads_the_answer_through_the_channel_reader(self):
+        """The fallback prompt asks the channel's reader, not the stream."""
+        from foo_ai.cli import make_asker
+
+        class Unreadable(self.Tty):
+            def readline(self, *args):
+                raise AssertionError("the question read the stream the reader holds")
+
+        class Refused:
+            def __init__(self):
+                self.reads = 0
+
+            def mark_waiting(self, waiting):
+                return
+
+            def publish_ask(self, questions):
+                return False
+
+            def clear_ask(self):
+                return
+
+            def typed_line(self):
+                self.reads += 1
+                return "1"
+
+        questions = [
+            {
+                "id": "q1",
+                "header": "Library",
+                "question": "Which one?",
+                "options": [{"label": "a"}, {"label": "b"}],
+                "multiSelect": False,
+            }
+        ]
+        channel = Refused()
+        stdout = io.StringIO()
+        with mock.patch("sys.stdin", Unreadable("")), mock.patch("sys.stdout", stdout):
+            found = make_asker(None, channel)(questions)
+        self.assertEqual(found, [{"id": "q1", "selected": ["a"]}])
+        self.assertEqual(channel.reads, 1)
+        self.assertIn("Choose one [1-2]", stdout.getvalue())
 
     def test_one_shot_notifies_ready_and_error(self):
         from foo_ai.cli import _one_shot

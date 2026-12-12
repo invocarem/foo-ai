@@ -1253,6 +1253,43 @@ class ClientTests(unittest.TestCase):
                     time.sleep(0.02)
         self.assertEqual(found, ("eof", None))
 
+    def test_typed_line_waits_for_the_keyboard_and_ends_with_it(self):
+        read_fd, write_fd = os.pipe()
+        stdin = os.fdopen(read_fd, "r", encoding="utf-8")
+        stdin.isatty = lambda: True
+        client = ChannelClient("http://127.0.0.1:9", TOKEN)
+        state = {"write": write_fd}
+
+        def finish():
+            """End the keyboard first, so the reader lets go before the close."""
+            if state["write"] >= 0:
+                os.close(state["write"])
+                state["write"] = -1
+            for thread in threading.enumerate():
+                if thread.name == "foo-ai-channel-stdin":
+                    thread.join(3)
+            stdin.close()
+
+        self.addCleanup(finish)
+        with mock.patch("sys.stdin", stdin):
+            found: dict[str, object] = {}
+
+            def read() -> None:
+                found["line"] = client.typed_line()
+                found["end"] = client.typed_line()
+
+            thread = threading.Thread(target=read)
+            thread.start()
+            time.sleep(0.2)
+            self.assertTrue(thread.is_alive())
+            os.write(state["write"], b"hello\n")
+            os.close(state["write"])
+            state["write"] = -1
+            thread.join(5)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(found.get("line"), "hello")
+        self.assertIsNone(found.get("end"))
+
     def test_mark_waiting_says_so_until_the_turn_moves_on(self):
         client = ChannelClient("http://127.0.0.1:9", TOKEN, name="1")
         client.presence_interval = 0.01

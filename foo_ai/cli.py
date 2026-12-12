@@ -379,7 +379,11 @@ def _ask_on_channel(questions, channel, stdin, stdout) -> list[dict] | None:
     """
     typed = stdin.isatty()
     if not channel.publish_ask(questions):
-        return prompt_questions(questions, stdin, stdout) if typed else None
+        if not typed:
+            return None
+        return prompt_questions(
+            questions, stdin, stdout, read_line=_typed_reader(channel)
+        )
     try:
         return prompt_questions(
             questions,
@@ -391,14 +395,39 @@ def _ask_on_channel(questions, channel, stdin, stdout) -> list[dict] | None:
         channel.clear_ask()
 
 
-def prompt_questions(questions: list[dict], stdin, stdout, phone=None) -> list[dict]:
+def _typed_reader(channel):
+    """Read one line the way ``readline`` would, through the channel's reader.
+
+    A session joined to a channel has one reader of standard input: the
+    client's thread, which holds the stream's lock while a read waits. A prompt
+    in the main thread that called ``readline`` itself would wait on that lock
+    forever, and Ctrl-C cannot break that wait, so the approval bar and a
+    refused ``ask`` publish take their line from the client instead. End of the
+    keyboard reads as an empty line, as ``readline`` returns at end of file.
+    ``None`` when the channel keeps no keyboard of its own, which is what a
+    stand-in passes, so the caller falls back to ``stdin``.
+    """
+    if getattr(channel, "typed_line", None) is None:
+        return None
+
+    def read_line() -> str:
+        line = channel.typed_line()
+        return "" if line is None else line + "\n"
+
+    return read_line
+
+
+def prompt_questions(questions: list[dict], stdin, stdout, phone=None, read_line=None) -> list[dict]:
     """Print numbered choices and read one answer line per question.
 
     ``phone`` is the channel's reader, when the session is joined to a service:
     an answer from the phone covers every question at once, and a typed line
-    still answers the one the prompt is showing. EOF dismisses the whole batch
-    and returns ``[]``. A blank line leaves that question unanswered.
+    still answers the one the prompt is showing. ``read_line`` is where a typed
+    line comes from when no phone is involved: the channel's reader when one
+    holds the keyboard, else ``stdin``. EOF dismisses the whole batch and
+    returns ``[]``. A blank line leaves that question unanswered.
     """
+    reader = stdin.readline if read_line is None else read_line
     answers: list[dict] = []
     for question in questions:
         stdout.write(f"\n? {question['header']}\n")
@@ -418,7 +447,7 @@ def prompt_questions(questions: list[dict], stdin, stdout, phone=None) -> list[d
         stdout.flush()
         while True:
             if phone is None:
-                line = stdin.readline()
+                line = reader()
             else:
                 kind, value = phone()
                 if kind == "phone":
@@ -507,6 +536,11 @@ class Confirmer:
         """Forget an ``a`` answer at the start of a new request."""
         self.auto = False
 
+    def _readline(self) -> str:
+        """One answer line, from the channel's reader when it holds the keyboard."""
+        reader = _typed_reader(self.channel)
+        return self.stdin.readline() if reader is None else reader()
+
     def __call__(self, command: str) -> bool:
         out = self.stdout
         out.write(f"\n$ {command}")
@@ -523,7 +557,7 @@ class Confirmer:
         try:
             out.write("\n[y/N/a] ")
             out.flush()
-            answer = self.stdin.readline()
+            answer = self._readline()
         finally:
             _mark_waiting(self.channel, False)
         if answer == "":

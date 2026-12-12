@@ -2416,6 +2416,33 @@ class ChannelClient:
                 return ("typed", line)
         return ("none", None)
 
+    def typed_line(self) -> str | None:
+        """The next typed line, waiting for it; ``None`` at the end of the keyboard.
+
+        The reader thread is the run's one reader of standard input, and it
+        holds the stream's lock for as long as a read waits. A prompt in the
+        main thread that called ``readline`` itself would wait on that lock with
+        no way back, not even Ctrl-C, so the approval bar and a refused ``ask``
+        publish take their line from here instead. The wait returns to Python
+        between reads, so Ctrl-C still ends the prompt.
+        """
+        self._ensure_stdin()
+        assert self._stdin is not None
+        while True:
+            value = self._typed()
+            if value is None or self._stdin_done:
+                return None
+            if value is not _MISSING:
+                return value
+            try:
+                value = self._stdin.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            if value is _NO_MORE:
+                self._stdin_done = True
+                return None
+            return value
+
     def update(self, label: str, client_id: str) -> str:
         """Keep this name and point it at another workspace identity.
 
