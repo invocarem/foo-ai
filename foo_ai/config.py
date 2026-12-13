@@ -373,9 +373,47 @@ def _workspace_settings(workspace: Path) -> tuple[dict, int | None]:
 
 
 def _load_file(catalog: dict[str, Provider], path: Path) -> tuple[str | None, dict, int | None]:
-    """Apply one launch ``foo-ai.toml``: its providers, MCP servers, and budget."""
-    data = _read_toml(path)
-    return _apply_providers(catalog, data), _mcp_table(data), _parse_max_steps(data, None)
+    """Apply one launch ``foo-ai.toml``: its providers, MCP servers, and budget.
+
+    Every error it raises names the file, as the settings file's do, so a
+    ``--launch`` path that is not the default file still says which one failed.
+    An unreadable file already names itself.
+    """
+    try:
+        data = _read_toml(path)
+        named = _apply_providers(catalog, data)
+        servers = _mcp_table(data)
+        steps = _parse_max_steps(data, None)
+    except ConfigError as exc:
+        text = str(exc)
+        if text.startswith("cannot read "):
+            raise
+        raise ConfigError(f"{path}: {text}") from None
+    return named, servers, steps
+
+
+def _launch_path(directory: Path | None, launch_file: Path | None) -> Path | None:
+    """The launch file to read, or ``None`` when the default one is absent.
+
+    ``launch_file`` is the path ``--launch`` names, once a blank flag has been
+    dropped: a file, or a directory that stands for the ``foo-ai.toml`` inside
+    it, which then has to exist. Without it, the file is ``foo-ai.toml`` in
+    ``directory``, or in the current directory when ``directory`` is omitted,
+    and a missing file names none.
+    """
+    if launch_file is not None:
+        path = Path(launch_file).expanduser()
+        try:
+            folder = path.is_dir()
+        except OSError as exc:
+            raise ConfigError(f"cannot read {path}: {exc}") from None
+        return path / "foo-ai.toml" if folder else path
+    path = (directory if directory is not None else Path.cwd()) / "foo-ai.toml"
+    try:
+        present = path.is_file()
+    except OSError as exc:
+        raise ConfigError(f"cannot read {path}: {exc}") from None
+    return path if present else None
 
 
 def load_config(
@@ -383,17 +421,21 @@ def load_config(
     directory: Path | None = None,
     workspace: Path | None = None,
     user_config: Path | None = None,
+    launch_file: Path | None = None,
 ) -> Config:
+    """Load providers, MCP servers, and the step budget.
+
+    ``launch_file`` is what ``--launch`` names: a file, or a directory that
+    stands for the ``foo-ai.toml`` inside it. Without it, the file is
+    ``foo-ai.toml`` in ``directory``, or in the current directory when
+    ``directory`` is omitted, and a missing file leaves the built-in catalog.
+    """
     catalog = _builtin_catalog()
     default_name = "home"
     servers: dict = {}
     max_steps = 200
-    path = (directory if directory is not None else Path.cwd()) / "foo-ai.toml"
-    try:
-        present = path.is_file()
-    except OSError as exc:
-        raise ConfigError(f"cannot read {path}: {exc}") from None
-    if present:
+    path = _launch_path(directory, launch_file)
+    if path is not None:
         named, servers, file_steps = _load_file(catalog, path)
         default_name = named or default_name
         if file_steps is not None:
@@ -445,12 +487,8 @@ def known_providers(directory: Path | None = None, user_config: Path | None = No
     """Every provider name the catalog, the settings file, and the launch file define."""
     catalog = _builtin_catalog()
     _apply_user_config(catalog, user_config)
-    path = (directory if directory is not None else Path.cwd()) / "foo-ai.toml"
-    try:
-        present = path.is_file()
-    except OSError as exc:
-        raise ConfigError(f"cannot read {path}: {exc}") from None
-    if present:
+    path = _launch_path(directory, None)
+    if path is not None:
         _load_file(catalog, path)
     return sorted(catalog)
 

@@ -584,8 +584,8 @@ repository are two folders:
 
 ```sh
 git worktree add ../repo-review -b review
-cp foo-ai.toml ../repo-review/     # git does not carry the launch file
-cd ../repo-review && foo-ai --config ../repo/cli.local.toml
+# The provider file stays in the original checkout.
+cd ../repo-review && foo-ai --launch ../repo/foo-ai.toml --config ../repo/cli.local.toml
 ```
 
 Each worktree has its own transcript, lock, client id, and channel name, so the

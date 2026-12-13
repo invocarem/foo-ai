@@ -2,7 +2,7 @@
 
 `Agent.ask` takes one user string. It strips the string. An empty result returns immediately and writes nothing.
 
-Otherwise it clears this request's task list, repairs unpaired tool calls, appends one user message, and takes up to the step budget model rounds. When that clear drops a non-empty list, publish the empty list. A subagent slash command clears the parent's list the same way before the child starts. `/reset` clears it too. An inline slash command clears it inside `ask`. The budget is `--max-steps` when that flag is present. Otherwise it is `max_steps` in `<workspace>/.foo-ai.toml` when that key is present. Otherwise it is `max_steps` in the launch `foo-ai.toml` when that key is present. Otherwise it is 200. A bool, a non-integer, or a value below 1 fails before any server starts with `max_steps must be a positive integer`. The workspace file prefixes that message with `.foo-ai.toml: `. The iteration count follows `range(max_steps)`: zero or a negative value performs no model call. Each round does three things:
+Otherwise it clears this request's task list, repairs unpaired tool calls, appends one user message, and takes up to the step budget model rounds. When that clear drops a non-empty list, publish the empty list. A subagent slash command clears the parent's list the same way before the child starts. `/reset` clears it too. An inline slash command clears it inside `ask`. The budget is `--max-steps` when that flag is present. Otherwise it is `max_steps` in `<workspace>/.foo-ai.toml` when that key is present. Otherwise it is `max_steps` in the launch `foo-ai.toml` when that key is present. Otherwise it is 200. A bool, a non-integer, or a value below 1 fails before any server starts with `max_steps must be a positive integer`. The launch file prefixes that message with its path, and the workspace file with `.foo-ai.toml: `. The iteration count follows `range(max_steps)`: zero or a negative value performs no model call. Each round does three things:
 
 1. Fit the transcript to the context window. See [Context](context.md).
 2. Stream one chat completion with the tool list captured at the start of this request. The list does not change between rounds.
@@ -59,6 +59,7 @@ The words of a one-shot prompt are joined with single spaces, then stripped by `
 | Flag | Effect |
 | --- | --- |
 | `--workspace` | Directory tools may read and write. Defaults to the current directory, then resolved to an absolute path. |
+| `--launch PATH` | The `foo-ai.toml` to read, or a directory that contains that file. Defaults to the current directory. A missing `foo-ai.toml` there changes nothing. A named path that cannot be read prints `cannot read {path}: {reason}` on standard error and exits 1 before any server starts. A file that cannot be parsed prints its path and the parser message and exits 1 the same way. A directory with no `foo-ai.toml` names that file in the message. |
 | `--max-steps` | Model rounds for one request and for a subagent skill. Overrides `max_steps` in the config files. |
 | `--show-thinking` | Print `reasoning_content` as it streams, on standard error. Turns the `[cli]` `thinking` option on for this run. |
 | `--no-show-thinking` | Print no reasoning, whatever the settings file stores. |

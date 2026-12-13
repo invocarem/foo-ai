@@ -156,6 +156,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="give up on a round that sends nothing for this long; 0 waits forever (default: 300)",
     )
     parser.add_argument(
+        "--launch",
+        default=None,
+        metavar="PATH",
+        help="foo-ai.toml to read, or a directory that contains it "
+        "(default: foo-ai.toml in the current directory)",
+    )
+    parser.add_argument(
         "--config",
         default=None,
         metavar="PATH",
@@ -206,10 +213,25 @@ def main(argv: list[str] | None = None) -> int:
         lock.release()
 
 
+def _launch_flag(value: str | None) -> Path | None:
+    """The path ``--launch`` names, or None for the file in the current directory.
+
+    A blank flag is no flag, as a blank ``--workspace`` and ``--config`` name
+    nothing, so ``--launch ""`` leaves ``foo-ai.toml`` in the current directory
+    to ``load_config``. A directory is handed on as it is, and ``load_config``
+    reads the ``foo-ai.toml`` inside it.
+    """
+    if value is None or not value.strip():
+        return None
+    return Path(value)
+
+
 def _run(args, workspace: Path) -> int:
     """The launch itself, in the workspace this process holds the lock for."""
     try:
-        config = load_config(args.provider, workspace=workspace)
+        config = load_config(
+            args.provider, workspace=workspace, launch_file=_launch_flag(args.launch)
+        )
     except ConfigError as exc:
         sys.stderr.write(f"{exc}\n")
         return 1

@@ -214,6 +214,7 @@ def sse(*events: str) -> bytes:
 class PackageTests(unittest.TestCase):
     def test_version_and_prompt(self):
         self.assertIsNone(build_parser().get_default("max_steps"))
+        self.assertIsNone(build_parser().get_default("launch"))
         self.assertEqual(build_parser().get_default("read_timeout"), 300.0)
         self.assertEqual(__version__, "0.1.0")
         self.assertFalse(SYSTEM_PROMPT.endswith("\n"))
@@ -242,6 +243,118 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(
             result.stderr, "read_timeout must be zero or a positive number of seconds\n"
         )
+
+    def test_launch_defaults_to_foo_ai_toml_in_the_current_directory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "foo-ai.toml").write_text(
+                '[providers.home]\nmodel = "from-here"\n',
+                encoding="utf-8",
+            )
+            result = run_cli([], Path(directory), stdin="/exit\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Foo AI · home · from-here\n", result.stdout)
+
+    def test_launch_flag_reads_the_named_file_or_directory(self):
+        with tempfile.TemporaryDirectory() as workspace, tempfile.TemporaryDirectory() as launch:
+            (Path(workspace) / "foo-ai.toml").write_text(
+                '[providers.home]\nmodel = "from-here"\n',
+                encoding="utf-8",
+            )
+            (Path(launch) / "foo-ai.toml").write_text(
+                '[providers.home]\nmodel = "from-launch"\n',
+                encoding="utf-8",
+            )
+            named = run_cli(
+                ["--launch", str(Path(launch) / "foo-ai.toml")],
+                Path(workspace),
+                stdin="/exit\n",
+            )
+            folder = run_cli(["--launch", launch], Path(workspace), stdin="/exit\n")
+            with tempfile.TemporaryDirectory() as elsewhere:
+                apart = run_cli(
+                    ["--launch", str(Path(launch) / "foo-ai.toml"), "--workspace", workspace],
+                    Path(elsewhere),
+                    stdin="/exit\n",
+                )
+        self.assertEqual(named.returncode, 0, named.stderr)
+        self.assertIn("Foo AI · home · from-launch\n", named.stdout)
+        self.assertIn(f"Workspace {Path(workspace).resolve()}", named.stdout)
+        self.assertEqual(folder.returncode, 0, folder.stderr)
+        self.assertIn("Foo AI · home · from-launch\n", folder.stdout)
+        self.assertEqual(apart.returncode, 0, apart.stderr)
+        self.assertIn("Foo AI · home · from-launch\n", apart.stdout)
+        self.assertIn(f"Workspace {Path(workspace).resolve()}", apart.stdout)
+
+    def test_a_named_launch_file_that_cannot_be_read_exits_before_banner(self):
+        with tempfile.TemporaryDirectory() as workspace, tempfile.TemporaryDirectory() as launch:
+            missing = Path(launch) / "foo-ai.toml"
+            result = run_cli(["--launch", str(missing)], Path(workspace), stdin="")
+            self.assertEqual(result.returncode, 1)
+            self.assertTrue(result.stderr.startswith(f"cannot read {missing}: "))
+            self.assertNotIn("Foo AI", result.stdout)
+            empty = run_cli(["--launch", launch], Path(workspace), stdin="")
+        self.assertEqual(empty.returncode, 1)
+        self.assertTrue(empty.stderr.startswith(f"cannot read {missing}: "))
+        self.assertNotIn("Foo AI", empty.stdout)
+
+    def test_a_relative_launch_path_is_from_the_current_directory(self):
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / "launch").mkdir()
+            (Path(root) / "launch" / "foo-ai.toml").write_text(
+                '[providers.home]\nmodel = "from-relative"\n',
+                encoding="utf-8",
+            )
+            (Path(root) / "ws").mkdir()
+            result = run_cli(
+                ["--launch", "../launch/foo-ai.toml"],
+                Path(root) / "ws",
+                stdin="/exit\n",
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Foo AI · home · from-relative\n", result.stdout)
+
+    def test_the_workspace_does_not_name_the_launch_file(self):
+        with tempfile.TemporaryDirectory() as workspace, tempfile.TemporaryDirectory() as here:
+            (Path(workspace) / "foo-ai.toml").write_text(
+                '[providers.home]\nmodel = "from-workspace"\n',
+                encoding="utf-8",
+            )
+            result = run_cli(["--workspace", workspace], Path(here), stdin="/exit\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Foo AI · home · DeepSeek-V4.1-Flash-1017\n", result.stdout)
+        self.assertNotIn("from-workspace", result.stdout)
+
+    def test_a_launch_file_that_cannot_be_parsed_exits_before_banner(self):
+        with tempfile.TemporaryDirectory() as workspace, tempfile.TemporaryDirectory() as launch:
+            broken = Path(launch) / "foo-ai.toml"
+            broken.write_text("this is not toml {\n", encoding="utf-8")
+            result = run_cli(["--launch", str(broken)], Path(workspace), stdin="")
+        self.assertEqual(result.returncode, 1)
+        self.assertTrue(result.stderr.startswith(f"{broken}: "))
+        self.assertNotIn("Foo AI", result.stdout)
+
+    def test_a_blank_launch_flag_reads_the_default_file(self):
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as empty:
+            (Path(directory) / "foo-ai.toml").write_text(
+                '[providers.home]\nmodel = "from-here"\n',
+                encoding="utf-8",
+            )
+            blank = run_cli(["--launch", ""], Path(directory), stdin="/exit\n")
+            spaces = run_cli(["--launch", "   "], Path(directory), stdin="/exit\n")
+            absent = run_cli(["--launch", ""], Path(empty), stdin="/exit\n")
+        for result in (blank, spaces):
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("Foo AI · home · from-here\n", result.stdout)
+        self.assertEqual(absent.returncode, 0, absent.stderr)
+        self.assertIn("Foo AI · home · DeepSeek-V4.1-Flash-1017\n", absent.stdout)
+
+    def test_the_launch_flag_drops_a_blank_value(self):
+        from foo_ai.cli import _launch_flag
+
+        self.assertIsNone(_launch_flag(None))
+        self.assertIsNone(_launch_flag(""))
+        self.assertIsNone(_launch_flag("   "))
+        self.assertEqual(_launch_flag("../providers.toml"), Path("../providers.toml"))
 
     def test_workspace_config_error_exits_before_banner(self):
         with tempfile.TemporaryDirectory() as launch, tempfile.TemporaryDirectory() as workspace:
@@ -396,6 +509,84 @@ class ConfigTests(unittest.TestCase):
         os.environ.clear()
         os.environ.update(self._env)
 
+    def test_a_named_launch_file_replaces_the_directory_file(self):
+        with tempfile.TemporaryDirectory() as current, tempfile.TemporaryDirectory() as launch:
+            here = Path(current)
+            (here / "foo-ai.toml").write_text(
+                '[providers.home]\nmodel = "from-here"\nmax_steps = 40\n',
+                encoding="utf-8",
+            )
+            named = Path(launch) / "providers.toml"
+            named.write_text(
+                '[providers.home]\nmodel = "from-launch"\nmax_steps = 50\n'
+                '[mcp.demo]\nenabled = true\ncommand = "python"\n',
+                encoding="utf-8",
+            )
+            workspace = here / "repo"
+            workspace.mkdir()
+            (workspace / ".foo-ai.toml").write_text("max_steps = 80\n", encoding="utf-8")
+            config = load_config(directory=here, launch_file=named, workspace=workspace)
+            with self.assertRaises(ConfigError) as caught:
+                load_config(launch_file=here / "missing.toml")
+        self.assertEqual(config.provider.model, "from-launch")
+        self.assertEqual(config.max_steps, 80)
+        self.assertEqual([server.name for server in config.mcp_servers], ["demo"])
+        self.assertTrue(str(caught.exception).startswith("cannot read "))
+
+    def test_a_launch_directory_stands_for_the_file_inside_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            (folder / "foo-ai.toml").write_text(
+                '[providers.home]\nmodel = "from-folder"\n',
+                encoding="utf-8",
+            )
+            config = load_config(launch_file=folder)
+            empty = folder / "empty"
+            empty.mkdir()
+            missing = empty / "foo-ai.toml"
+            with self.assertRaises(ConfigError) as no_file:
+                load_config(launch_file=empty)
+            nested = folder / "nested"
+            (nested / "foo-ai.toml").mkdir(parents=True)
+            with self.assertRaises(ConfigError) as not_a_file:
+                load_config(launch_file=nested)
+            broken = folder / "broken"
+            broken.mkdir()
+            (broken / "foo-ai.toml").write_text("this is not toml {\n", encoding="utf-8")
+            with self.assertRaises(ConfigError) as parse_error:
+                load_config(launch_file=broken)
+        self.assertEqual(config.provider.model, "from-folder")
+        self.assertTrue(str(no_file.exception).startswith(f"cannot read {missing}: "))
+        self.assertTrue(
+            str(not_a_file.exception).startswith(f"cannot read {nested / 'foo-ai.toml'}: ")
+        )
+        self.assertTrue(str(parse_error.exception).startswith(f"{broken / 'foo-ai.toml'}: "))
+
+    def test_a_launch_path_expands_a_tilde(self):
+        with tempfile.TemporaryDirectory() as directory:
+            file = Path(directory) / "foo-ai.toml"
+            file.write_text('[providers.home]\nmodel = "from-home"\n', encoding="utf-8")
+            with mock.patch("pathlib.Path.expanduser", return_value=file):
+                config = load_config(launch_file=Path("~/foo-ai.toml"))
+        self.assertEqual(config.provider.model, "from-home")
+
+    def test_the_launch_file_names_itself_in_its_errors(self):
+        with tempfile.TemporaryDirectory() as directory:
+            file = Path(directory) / "providers.toml"
+            file.write_text("this is not toml {\n", encoding="utf-8")
+            with self.assertRaises(ConfigError) as caught:
+                load_config(launch_file=file)
+            self.assertTrue(str(caught.exception).startswith(f"{file}: "))
+            for text, message in {
+                "mcp = []\n": "mcp must be a table of servers, for example [mcp.whitaker]",
+                "providers = []\n": "providers must be a table",
+                "max_steps = 0\n": "max_steps must be a positive integer",
+            }.items():
+                file.write_text(text, encoding="utf-8")
+                with self.assertRaises(ConfigError) as caught:
+                    load_config(launch_file=file)
+                self.assertEqual(str(caught.exception), f"{file}: {message}")
+
     def test_unknown_provider_is_sorted(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
@@ -494,7 +685,6 @@ PYTHONUNBUFFERED = "1"
 
     def test_mcp_config_errors(self):
         cases = {
-            "mcp = []\n": "mcp must be a table of servers, for example [mcp.whitaker]",
             "[mcp.bad]\nenabled = true\ncommand = 1\n": "mcp bad: command is required",
             "[mcp.bad]\nenabled = true\ncommand = \"x\"\nargs = [true]\n": "mcp bad: args must be an array of strings",
             "[mcp.bad]\nenabled = true\ncommand = \"x\"\ntimeout_seconds = 0\n": "mcp bad: timeout_seconds must be a positive number of seconds",
@@ -621,7 +811,10 @@ args = [true]
             (launch / "foo-ai.toml").write_text("max_steps = true\n", encoding="utf-8")
             with self.assertRaises(ConfigError) as caught:
                 load_config(directory=launch)
-            self.assertEqual(str(caught.exception), "max_steps must be a positive integer")
+            self.assertEqual(
+                str(caught.exception),
+                f"{launch / 'foo-ai.toml'}: max_steps must be a positive integer",
+            )
 
     def test_completions_url(self):
         self.assertEqual(

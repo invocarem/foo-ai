@@ -112,13 +112,13 @@ A command beyond `foo-ai` keeps the hyphen and adds a suffix: `foo-ai-desktop`, 
 1. Parse arguments. See [Agent loop](agent-loop.md).
 2. Resolve `--workspace` to an absolute path. The default is the current directory.
 3. Take `<workspace>/.foo-ai/launch.lock` without waiting. When another process holds it, print `Foo AI is already running in {resolved path}` on standard error and exit 1. The operating system releases the lock when the process exits, including after a crash.
-4. Load the provider, the step budget, and the MCP server list from `foo-ai.toml` in the process's current directory. That directory is the launch directory. It can differ from `--workspace`. When `<workspace>/.foo-ai.toml` exists, merge its `[mcp]` tables over that list and let its `max_steps` replace the launch value. `--max-steps` replaces both. A config error prints its message on standard error and exits 1, before any server starts and before the banner.
+4. Load the provider, the step budget, and the MCP server list from the launch `foo-ai.toml`. `--launch PATH` names that file, or a directory that contains it. Without the flag, the file is `foo-ai.toml` in the current directory, and a missing file changes nothing. A named path that cannot be read is a config error, and a file that cannot be parsed names its path and the reason in the message. The launch directory can differ from `--workspace`. When `<workspace>/.foo-ai.toml` exists, merge its `[mcp]` tables over that list and let its `max_steps` replace the launch value. `--max-steps` replaces both. A config error prints its message on standard error and exits 1, before any server starts and before the banner.
 5. Start each enabled MCP server. Ctrl-C during startup prints a newline and exits 1. Servers are stopped when the process exits, including after an error. See [MCP](mcp.md).
 6. Load skills from the package and from `.foo-ai/skills` in the workspace. Print each skip line on standard error. Then load `.foo-ai/session.jsonl`. The system prompt includes the skill catalog. See [Skills](skills.md) and [Session](session.md).
 7. Print the session note, if there is one, then the banner, then one MCP line per server that was started or that failed.
 8. Run one prompt, or the interactive loop.
 
-The workspace used by every tool is that resolved path. `foo-ai.toml` is read from the launch directory. `<workspace>/.foo-ai.toml` is read from the workspace and only adjusts MCP servers. See [MCP](mcp.md).
+The workspace used by every tool is that resolved path. `foo-ai.toml` is read from `--launch` when that flag is set, and from the current directory otherwise. `<workspace>/.foo-ai.toml` is read from the workspace and only adjusts MCP servers. See [MCP](mcp.md).
 
 Every launch reads the `[cli]` table of the settings file `--config` names, or of the user's configuration directory, before the first request: `thinking`, `verbose`, and `yes` are the values the three turn flags fall back to, and a flag named on the command line wins either way. A file that cannot be parsed, or a table of the wrong shape, prints one line and the launch still runs on its flags. See [Agent loop](agent-loop.md).
 
