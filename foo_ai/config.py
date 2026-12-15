@@ -26,6 +26,7 @@ class Provider:
     context_window: int
     api_key: str
     extra_body: dict
+    api: str = "chat"
 
 
 @dataclass
@@ -164,6 +165,11 @@ def _apply_fields(provider: Provider, table: dict) -> None:
         provider.context_window = _parse_context_window(table["context_window"])
     if "extra_body" in table and isinstance(table["extra_body"], dict):
         provider.extra_body = copy.deepcopy(table["extra_body"])
+    if "api" in table:
+        value = table["api"]
+        if not isinstance(value, str) or value not in {"chat", "responses"}:
+            raise ConfigError('api must be "chat" or "responses"')
+        provider.api = value
 
 
 def _ensure(catalog: dict[str, Provider], name: str) -> Provider:
@@ -480,6 +486,24 @@ def completions_url(base_url: str) -> str:
     url = base_url[:-1] if base_url.endswith("/") else base_url
     if not url.endswith("/chat/completions"):
         url += "/chat/completions"
+    return url
+
+
+def responses_url(base_url: str) -> str:
+    """The Responses API URL for a provider base.
+
+    A trailing slash is removed. A ``/chat/completions`` suffix is removed so a
+    base written for Chat Completions can switch with ``api = "responses"``.
+    ``/responses`` is appended unless it is already the end of the URL.
+    """
+    url = base_url[:-1] if base_url.endswith("/") else base_url
+    suffix = "/chat/completions"
+    if url.endswith(suffix):
+        url = url[: -len(suffix)]
+        if url.endswith("/"):
+            url = url[:-1]
+    if not url.endswith("/responses"):
+        url += "/responses"
     return url
 
 

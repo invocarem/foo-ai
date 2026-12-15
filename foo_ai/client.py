@@ -8,7 +8,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 
-from foo_ai.config import Provider, completions_url
+from foo_ai.config import Provider, completions_url, responses_url
 
 
 class ChatError(Exception):
@@ -21,6 +21,7 @@ class Completion:
     reasoning_content: str = ""
     tool_calls: list[dict] = field(default_factory=list)
     usage: dict | None = None
+    output: list[dict] = field(default_factory=list)
 
 
 class Client:
@@ -29,43 +30,25 @@ class Client:
         self.timeout = timeout
 
     def complete(self, messages: list[dict], tools: list[dict] | None, sink) -> Completion:
-        url = completions_url(self.provider.base_url)
-        payload: dict = {
-            "model": self.provider.model,
-            "messages": messages,
-            "stream": True,
-        }
-        if tools is not None:
-            payload["tools"] = tools
-        for key, value in self.provider.extra_body.items():
-            payload[key] = value
-        if "stream_options" not in payload:
-            payload["stream_options"] = {"include_usage": True}
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        headers = {
-            "Content-Type": "application/json",
-            "Accept": "text/event-stream",
-        }
-        if self.provider.api_key:
-            headers["Authorization"] = f"Bearer {self.provider.api_key}"
-        request = urllib.request.Request(url, data=body, headers=headers, method="POST")
-        try:
-            response = urllib.request.urlopen(request, timeout=self.timeout)
-        except urllib.error.HTTPError as exc:
-            raw = exc.read()
-            text = raw.decode("utf-8", "replace")[:2000]
-            raise ChatError(f"HTTP {exc.code} from {url}: {text}") from None
-        except urllib.error.URLError as exc:
-            raise ChatError(f"cannot reach {url}: {exc.reason}") from None
-        except OSError as exc:
-            raise ChatError(f"cannot reach {url}: {exc}") from None
+        responses = self.provider.api == "responses"
+        if responses:
+            url = responses_url(self.provider.base_url)
+            payload = _responses_payload(self.provider, messages, tools)
+        else:
+            url = completions_url(self.provider.base_url)
+            payload = _chat_payload(self.provider, messages, tools)
+        response = self._open(url, payload)
         try:
             content_type = response.headers.get("Content-Type", "")
             lowered = content_type.lower()
             json_body = "application/json" in lowered and "text/event-stream" not in lowered
             if json_body:
                 text = response.read().decode("utf-8", "replace")
-                completion = _completion_from_json(text)
+                completion = (
+                    _completion_from_responses_json(text) if responses else _completion_from_json(text)
+                )
+            elif responses:
+                completion = _read_responses_sse(response, sink)
             else:
                 completion = _read_sse(response, sink)
         except (OSError, http.client.HTTPException) as exc:
@@ -75,6 +58,26 @@ class Client:
         if json_body:
             _replay(completion, sink)
         return completion
+
+    def _open(self, url: str, payload: dict):
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "text/event-stream",
+        }
+        if self.provider.api_key:
+            headers["Authorization"] = f"Bearer {self.provider.api_key}"
+        request = urllib.request.Request(url, data=body, headers=headers, method="POST")
+        try:
+            return urllib.request.urlopen(request, timeout=self.timeout)
+        except urllib.error.HTTPError as exc:
+            raw = exc.read()
+            text = raw.decode("utf-8", "replace")[:2000]
+            raise ChatError(f"HTTP {exc.code} from {url}: {text}") from None
+        except urllib.error.URLError as exc:
+            raise ChatError(f"cannot reach {url}: {exc.reason}") from None
+        except OSError as exc:
+            raise ChatError(f"cannot reach {url}: {exc}") from None
 
 
 def _completion_from_json(text: str) -> Completion:
@@ -293,3 +296,413 @@ def _error_text(error: object) -> str:
     if isinstance(error, str):
         return error
     return json.dumps(error, ensure_ascii=False)
+
+
+def _chat_payload(provider: Provider, messages: list[dict], tools: list[dict] | None) -> dict:
+    payload: dict = {
+        "model": provider.model,
+        "messages": _chat_messages(messages),
+        "stream": True,
+    }
+    if tools is not None:
+        payload["tools"] = tools
+    for key, value in provider.extra_body.items():
+        payload[key] = value
+    if "stream_options" not in payload:
+        payload["stream_options"] = {"include_usage": True}
+    return payload
+
+
+def _chat_messages(messages: list[dict]) -> list[dict]:
+    """Chat Completions messages. Drop ``output``, which only the Responses API sends back."""
+    if not any(isinstance(message, dict) and "output" in message for message in messages):
+        return messages
+    cleaned: list[dict] = []
+    for message in messages:
+        if isinstance(message, dict) and "output" in message:
+            cleaned.append({key: value for key, value in message.items() if key != "output"})
+        else:
+            cleaned.append(message)
+    return cleaned
+
+
+def _responses_payload(provider: Provider, messages: list[dict], tools: list[dict] | None) -> dict:
+    extra = dict(provider.extra_body)
+    effort = extra.pop("reasoning_effort", None)
+    extra.pop("stream_options", None)
+    extra.pop("chat_template_kwargs", None)
+    reasoning = extra.pop("reasoning", None)
+    if not isinstance(reasoning, dict):
+        reasoning = {}
+    else:
+        reasoning = dict(reasoning)
+    if isinstance(effort, str) and effort.strip():
+        reasoning["effort"] = effort.strip()
+    payload: dict = {
+        "model": provider.model,
+        "input": _responses_input(messages, store=extra.get("store", False)),
+        "stream": True,
+        "store": False,
+    }
+    if tools is not None:
+        payload["tools"] = _responses_tools(tools)
+    if reasoning:
+        if "summary" not in reasoning:
+            reasoning["summary"] = "auto"
+        payload["reasoning"] = reasoning
+    for key, value in extra.items():
+        payload[key] = value
+    if payload["store"] is False:
+        include = payload.get("include")
+        include = list(include) if isinstance(include, list) else []
+        if "reasoning.encrypted_content" not in include:
+            payload["include"] = [*include, "reasoning.encrypted_content"]
+    return payload
+
+
+def _responses_input(messages: list[dict], *, store: bool) -> list[dict]:
+    items: list[dict] = []
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        role = message.get("role")
+        if role in {"system", "user", "developer"}:
+            content = message.get("content")
+            items.append({"role": role, "content": content if isinstance(content, str) else ""})
+            continue
+        if role == "assistant":
+            output = message.get("output")
+            if isinstance(output, list) and output:
+                for item in output:
+                    if not isinstance(item, dict):
+                        continue
+                    if (
+                        store is False
+                        and item.get("type") == "reasoning"
+                        and not item.get("encrypted_content")
+                    ):
+                        continue
+                    items.append(item)
+                continue
+            content = message.get("content")
+            if isinstance(content, str) and content:
+                items.append({"role": "assistant", "content": content})
+            for call in message.get("tool_calls") or []:
+                if not isinstance(call, dict):
+                    continue
+                function = call.get("function") if isinstance(call.get("function"), dict) else {}
+                name = function.get("name")
+                arguments = function.get("arguments")
+                call_id = call.get("id")
+                items.append(
+                    {
+                        "type": "function_call",
+                        "call_id": call_id if isinstance(call_id, str) else "",
+                        "name": name if isinstance(name, str) else "",
+                        "arguments": arguments if isinstance(arguments, str) else "",
+                    }
+                )
+            continue
+        if role == "tool":
+            call_id = message.get("tool_call_id")
+            content = message.get("content")
+            items.append(
+                {
+                    "type": "function_call_output",
+                    "call_id": call_id if isinstance(call_id, str) else "",
+                    "output": content if isinstance(content, str) else "",
+                }
+            )
+    return items
+
+
+def _responses_tools(tools: list[dict]) -> list[dict]:
+    converted: list[dict] = []
+    for tool in tools:
+        if not isinstance(tool, dict):
+            continue
+        function = tool.get("function")
+        if tool.get("type") == "function" and isinstance(function, dict):
+            item: dict = {"type": "function", "name": function.get("name", "")}
+            if "description" in function:
+                item["description"] = function["description"]
+            if "parameters" in function:
+                item["parameters"] = function["parameters"]
+            converted.append(item)
+        else:
+            converted.append(tool)
+    return converted
+
+
+def _completion_from_responses_json(text: str) -> Completion:
+    try:
+        body = json.loads(text)
+    except json.JSONDecodeError:
+        raise ChatError(f"unexpected response: {text[:500]}") from None
+    if not isinstance(body, dict):
+        raise ChatError(f"unexpected response: {text[:500]}")
+    if body.get("error"):
+        raise ChatError(_error_text(body["error"]))
+    output = body.get("output")
+    if not isinstance(output, list):
+        raise ChatError(f"unexpected response: {text[:500]}")
+    usage = body.get("usage") if isinstance(body.get("usage"), dict) else None
+    return _completion_from_output(output, usage, "", "")
+
+
+def _completion_from_output(
+    output: list,
+    usage: dict | None,
+    streamed_content: str,
+    streamed_reasoning: str,
+) -> Completion:
+    items = [item for item in output if isinstance(item, dict)]
+    content = streamed_content if streamed_content else _message_text(items)
+    reasoning = streamed_reasoning if streamed_reasoning else _reasoning_text(items)
+    return Completion(
+        content=content,
+        reasoning_content=reasoning,
+        tool_calls=_calls_from_output(items),
+        usage=usage,
+        output=items,
+    )
+
+
+def _message_text(output: list) -> str:
+    parts: list[str] = []
+    for item in output:
+        if not isinstance(item, dict) or item.get("type") != "message":
+            continue
+        content = item.get("content")
+        if isinstance(content, str):
+            parts.append(content)
+            continue
+        if not isinstance(content, list):
+            continue
+        for part in content:
+            if isinstance(part, dict) and isinstance(part.get("text"), str):
+                parts.append(part["text"])
+    return "".join(parts)
+
+
+def _reasoning_text(output: list) -> str:
+    summaries: list[str] = []
+    raw: list[str] = []
+    for item in output:
+        if not isinstance(item, dict) or item.get("type") != "reasoning":
+            continue
+        summary = item.get("summary")
+        if isinstance(summary, list):
+            for part in summary:
+                if isinstance(part, dict) and isinstance(part.get("text"), str):
+                    summaries.append(part["text"])
+        content = item.get("content")
+        if isinstance(content, list):
+            for part in content:
+                if (
+                    isinstance(part, dict)
+                    and part.get("type") == "reasoning_text"
+                    and isinstance(part.get("text"), str)
+                ):
+                    raw.append(part["text"])
+    return "".join(summaries or raw)
+
+
+def _calls_from_output(output: list) -> list[dict]:
+    calls: list[dict] = []
+    for item in output:
+        if not isinstance(item, dict) or item.get("type") != "function_call":
+            continue
+        name = item.get("name")
+        arguments = item.get("arguments")
+        call_id = item.get("call_id")
+        if not isinstance(call_id, str) or call_id == "":
+            call_id = f"call_{len(calls)}"
+            # The item is stored on the assistant message and replayed on the
+            # next request, so it has to name the same call as its result.
+            item["call_id"] = call_id
+        calls.append(
+            {
+                "id": call_id,
+                "type": "function",
+                "function": {
+                    "name": name if isinstance(name, str) else "",
+                    "arguments": arguments if isinstance(arguments, str) else "",
+                },
+            }
+        )
+    return calls
+
+
+def _fill_arguments(items: list, indices: list[int], arguments: dict[int, str]) -> None:
+    """Keep streamed function-call arguments that the finished item does not carry.
+
+    The arguments event and the item event arrive in either order, and a server
+    may finish the item with an empty ``arguments``. The item is stored on the
+    assistant message, so the text the arguments event carried is put back.
+    """
+    for index, item in zip(indices, items):
+        if not isinstance(item, dict) or item.get("type") != "function_call":
+            continue
+        current = item.get("arguments")
+        if isinstance(current, str) and current:
+            continue
+        value = arguments.get(index)
+        if isinstance(value, str):
+            item["arguments"] = value
+
+
+def _read_responses_sse(response, sink) -> Completion:
+    content: list[str] = []
+    reasoning: list[str] = []
+    saw_summary = False
+    done_items: dict[int, dict] = {}
+    call_arguments: dict[int, str] = {}
+    final_output: list | None = None
+    announced: set = set()
+    usage = None
+    raw_lines: list[str] = []
+    saw_data = False
+
+    while True:
+        raw = response.readline()
+        if not raw:
+            break
+        line = raw.decode("utf-8", "replace").strip()
+        raw_lines.append(line)
+        if line == "" or line.startswith(":"):
+            continue
+        if not line.startswith("data:"):
+            continue
+        saw_data = True
+        payload = line[5:].strip()
+        if payload == "[DONE]":
+            break
+        try:
+            event = json.loads(payload)
+        except json.JSONDecodeError:
+            raise ChatError(f"invalid stream event: {payload[:300]}") from None
+        if not isinstance(event, dict):
+            raise ChatError(f"invalid stream event: {payload[:300]}")
+        if event.get("error"):
+            raise ChatError(_error_text(event["error"]))
+        kind = event.get("type")
+        if kind in {"error", "response.failed"}:
+            failed = event.get("response") if kind == "response.failed" else None
+            error = failed.get("error") if isinstance(failed, dict) else None
+            if error is None:
+                error = event.get("message", event)
+            raise ChatError(_error_text(error))
+        if kind == "response.output_text.delta":
+            piece = event.get("delta")
+            if isinstance(piece, str) and piece:
+                content.append(piece)
+                if sink is not None:
+                    sink.content(piece)
+            continue
+        if kind == "response.reasoning_summary_text.delta":
+            piece = event.get("delta")
+            if isinstance(piece, str) and piece:
+                saw_summary = True
+                reasoning.append(piece)
+                if sink is not None:
+                    sink.reasoning(piece)
+            continue
+        if kind == "response.reasoning_text.delta" and not saw_summary:
+            piece = event.get("delta")
+            if isinstance(piece, str) and piece:
+                reasoning.append(piece)
+                if sink is not None:
+                    sink.reasoning(piece)
+            continue
+        if kind == "response.output_item.added":
+            _announce_call(event.get("item"), event.get("output_index"), announced, sink)
+            continue
+        if kind == "response.output_item.done":
+            item = event.get("item")
+            index = event.get("output_index", 0)
+            if isinstance(item, dict) and isinstance(index, int) and not isinstance(index, bool):
+                done_items[index] = item
+            continue
+        if kind == "response.function_call_arguments.done":
+            index = event.get("output_index", 0)
+            arguments = event.get("arguments")
+            if isinstance(index, int) and not isinstance(index, bool) and isinstance(arguments, str):
+                call_arguments[index] = arguments
+            continue
+        if kind in {"response.completed", "response.incomplete"}:
+            body = event.get("response")
+            if not isinstance(body, dict):
+                continue
+            if body.get("error"):
+                raise ChatError(_error_text(body["error"]))
+            if isinstance(body.get("usage"), dict):
+                usage = body["usage"]
+            output = body.get("output")
+            if isinstance(output, list):
+                final_output = output
+
+    if not content and not reasoning and final_output is None and not done_items and raw_lines and not saw_data:
+        blob = "\n".join(raw_lines)
+        try:
+            json.loads(blob)
+        except json.JSONDecodeError:
+            raise ChatError("server closed the stream without a completed response") from None
+        completion = _completion_from_responses_json(blob)
+        _replay(completion, sink)
+        return completion
+
+    if isinstance(final_output, list):
+        items = final_output
+        indices = list(range(len(items)))
+    else:
+        indices = sorted(done_items)
+        items = [done_items[index] for index in indices]
+    _fill_arguments(items, indices, call_arguments)
+    streamed_content = "".join(content)
+    streamed_reasoning = "".join(reasoning)
+    completion = _completion_from_output(items, usage, streamed_content, streamed_reasoning)
+    if sink is not None:
+        if not streamed_content and completion.content:
+            sink.content(completion.content)
+        if not streamed_reasoning and completion.reasoning_content:
+            sink.reasoning(completion.reasoning_content)
+        for index, item in zip(indices, items):
+            if not isinstance(item, dict) or item.get("type") != "function_call":
+                continue
+            name = item.get("name")
+            if not isinstance(name, str) or not name:
+                continue
+            if _announce_keys(item, index) & announced:
+                continue
+            sink.tool_name(name)
+    return completion
+
+
+def _announce_call(item: object, index: object, announced: set, sink) -> None:
+    if not isinstance(item, dict) or item.get("type") != "function_call":
+        return
+    name = item.get("name")
+    if not isinstance(name, str) or not name:
+        return
+    keys = _announce_keys(item, index)
+    if keys & announced:
+        return
+    announced |= keys
+    if sink is not None:
+        sink.tool_name(name)
+
+
+def _announce_keys(item: dict, index: object) -> set:
+    """What one tool call answers to, so its arrow is printed once.
+
+    The call is known by its call id when the server sent one, and by its
+    position in the output either way. An added event that carries no call id
+    still matches the finished item at the same position.
+    """
+    keys: set = set()
+    call_id = item.get("call_id")
+    if isinstance(call_id, str) and call_id:
+        keys.add(call_id)
+    keys.add(index if isinstance(index, int) and not isinstance(index, bool) else 0)
+    return keys

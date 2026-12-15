@@ -16,7 +16,7 @@ When a tool result in the turn is the `ask` dismiss sentence from [Tools](tools.
 
 A successful `todo_write` publishes the stored list to the sink. The CLI print is specified in [Tools](tools.md).
 
-If every round within a positive `--max-steps` asks for tools, those tools have already run. Take one closing round. It sends no `tools` key. Fit and the usage line work the same way. Tool calls in that round are not run and are not stored. When its content is non-blank after strip, or it has no tool calls, store the assistant message with that content, empty or not, and with no tool calls, then return the content. When it has tool calls and the content is blank after strip, emit `Stopped: tool-call limit reached before a final answer.`
+If every round within a positive `--max-steps` asks for tools, those tools have already run. Take one closing round. It sends no `tools` key. Fit and the usage line work the same way. Tool calls in that round are not run and are not stored. When its content is non-blank after strip, or it has no tool calls, store the assistant message with that content, empty or not, with no tool calls, and with no `output` items when tool calls were dropped, then return the content. When it has tool calls and the content is blank after strip, emit `Stopped: tool-call limit reached before a final answer.`
 
 A non-positive `--max-steps` performs no model call, including no closing round. The user message is already saved. Emit the same stop sentence. The notice is shown to the user as answer text and is not stored as an assistant message.
 

@@ -144,7 +144,13 @@ class Session:
     def add_user(self, text: str) -> None:
         self.messages.append({"role": "user", "content": text})
 
-    def add_assistant(self, content: str, reasoning: str, tool_calls: list[dict]) -> None:
+    def add_assistant(
+        self,
+        content: str,
+        reasoning: str,
+        tool_calls: list[dict],
+        output: list | None = None,
+    ) -> None:
         record: dict = {
             "role": "assistant",
             "content": content,
@@ -154,6 +160,8 @@ class Session:
             if content == "":
                 record["content"] = None
             record["tool_calls"] = tool_calls
+        if output:
+            record["output"] = output
         self.messages.append(record)
 
     def add_tool(self, call_id: str, name: str, content: str) -> None:

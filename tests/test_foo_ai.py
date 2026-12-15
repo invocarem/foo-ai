@@ -23,11 +23,12 @@ sys.path.insert(0, str(ROOT))
 from foo_ai import __version__
 from foo_ai.agent import Agent
 from foo_ai.cli import Confirmer, build_parser, main
-from foo_ai.client import ChatError, Client, Completion, _normalize_calls
+from foo_ai.client import ChatError, Client, Completion, _normalize_calls, _responses_payload
 from foo_ai.config import (
     ConfigError,
     Provider,
     completions_url,
+    responses_url,
     known_providers,
     load_cli_settings,
     load_config,
@@ -834,6 +835,44 @@ args = [true]
             "http://127.0.0.1:8100/v1/chat/completions",
         )
 
+    def test_responses_api_is_opt_in(self):
+        text = """
+default_provider = "openai"
+
+[providers.openai]
+base_url = "https://api.openai.com/v1"
+model = "gpt-6.2-sol"
+api = "responses"
+
+[providers.openai.extra_body]
+reasoning_effort = "high"
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            file = path / "foo-ai.toml"
+            file.write_text(text, encoding="utf-8")
+            config = load_config(directory=path)
+            self.assertEqual(config.provider.api, "responses")
+            self.assertEqual(config.provider.extra_body, {"reasoning_effort": "high"})
+            file.write_text('default_provider = "home"\n[providers.home]\napi = "sockets"\n', encoding="utf-8")
+            with self.assertRaises(ConfigError) as caught:
+                load_config(directory=path)
+            self.assertEqual(str(caught.exception), f'{file}: api must be "chat" or "responses"')
+        self.assertEqual(responses_url("https://api.openai.com/v1"), "https://api.openai.com/v1/responses")
+        self.assertEqual(responses_url("https://api.openai.com/v1/"), "https://api.openai.com/v1/responses")
+        self.assertEqual(
+            responses_url("https://api.openai.com/v1/responses"),
+            "https://api.openai.com/v1/responses",
+        )
+        self.assertEqual(
+            responses_url("https://api.openai.com/v1/chat/completions"),
+            "https://api.openai.com/v1/responses",
+        )
+        self.assertEqual(
+            responses_url("https://api.openai.com/v1/chat/completions/"),
+            "https://api.openai.com/v1/responses",
+        )
+
 
 class SettingsFileTests(unittest.TestCase):
     """The file the desktop page writes: where it sits, what it overrides, how it is written."""
@@ -1311,6 +1350,17 @@ class UsageTests(unittest.TestCase):
         self.assertEqual(parse_usage({"prompt_tokens": 10.9, "completion_tokens": " 12 "}).prompt, 10)
         self.assertEqual(parse_usage({"prompt_tokens": 10.9, "completion_tokens": " 12 "}).completion, 12)
         self.assertEqual(parse_usage({"prompt_tokens": -5, "input_tokens": 3}).prompt, 3)
+        responses = parse_usage(
+            {
+                "input_tokens": 20,
+                "output_tokens": 5,
+                "input_tokens_details": {"cached_tokens": 4},
+            }
+        )
+        self.assertEqual(responses.prompt, 20)
+        self.assertEqual(responses.completion, 5)
+        self.assertEqual(responses.hit, 4)
+        self.assertEqual(responses.miss, 16)
         self.assertEqual(compact(0), "0")
         self.assertEqual(compact(999), "999")
         self.assertEqual(compact(142000), "142K")
@@ -1961,6 +2011,25 @@ class SessionTests(unittest.TestCase):
             second = reloaded.reset()
         self.assertIn("session-20261123-140000-2.jsonl", second)
 
+    def test_round_trip_keeps_the_output_items(self):
+        output = [
+            {"type": "reasoning", "id": "rs_1", "encrypted_content": "blob", "summary": []},
+            {"type": "function_call", "call_id": "call_0", "name": "read_file", "arguments": "{}"},
+        ]
+        self.session.add_user("hi")
+        self.session.add_assistant(
+            "",
+            "",
+            [{"id": "call_0", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}],
+            output,
+        )
+        self.session.add_tool("call_0", "read_file", "body")
+        self.session.save()
+        reloaded = Session(self.workspace)
+        reloaded.load()
+        self.assertEqual(reloaded.messages[2]["output"], output)
+        self.assertNotIn("output", reloaded.messages[1])
+
     def test_broken_and_system_replacement(self):
         directory = self.workspace / ".foo-ai"
         directory.mkdir()
@@ -2055,6 +2124,20 @@ class ContextTests(unittest.TestCase):
         self.assertEqual(context.ratio, 0.25)
         self.assertGreater(transcript_chars(messages), 0)
 
+    def test_character_size_counts_encrypted_reasoning(self):
+        turn = {
+            "role": "assistant",
+            "content": "Done.",
+            "reasoning_content": "think",
+            "output": [
+                {"type": "message", "content": [{"type": "output_text", "text": "Done."}]},
+                {"type": "reasoning", "summary": [{"type": "summary_text", "text": "think"}]},
+            ],
+        }
+        self.assertEqual(transcript_chars([turn]), len("Done.") + len("think"))
+        turn["output"][1]["encrypted_content"] = "x" * 100
+        self.assertEqual(transcript_chars([turn]), len("Done.") + len("think") + 100)
+
 
 class AgentTests(unittest.TestCase):
     def _agent(self, rounds, max_steps=16, yes=True):
@@ -2119,6 +2202,58 @@ class AgentTests(unittest.TestCase):
         self.assertIsNone(client.seen[1]["tools"])
         stored = [json.loads(line) for line in (workspace / ".foo-ai" / "session.jsonl").read_text(encoding="utf-8").splitlines()]
         self.assertEqual(stored[-1]["role"], "tool")
+
+    def test_a_round_stores_the_output_items(self):
+        first = Completion(
+            content="",
+            reasoning_content="thinking",
+            tool_calls=[
+                {
+                    "id": "call_0",
+                    "type": "function",
+                    "function": {"name": "read_file", "arguments": "{\"path\": \"note.txt\"}"},
+                }
+            ],
+            output=[
+                {"type": "reasoning", "encrypted_content": "blob", "summary": []},
+                {
+                    "type": "function_call",
+                    "call_id": "call_0",
+                    "name": "read_file",
+                    "arguments": "{\"path\": \"note.txt\"}",
+                },
+            ],
+        )
+        agent, session, sink, client, workspace = self._agent([first, answer("Done.")])
+        (workspace / "note.txt").write_text("hello\n", encoding="utf-8", newline="\n")
+        self.assertEqual(agent.ask("read it"), "Done.")
+        self.assertEqual(session.messages[2]["output"], first.output)
+        self.assertEqual(client.seen[1]["messages"][2]["output"], first.output)
+
+    def test_closing_round_drops_output_with_the_calls_it_discards(self):
+        closing = Completion(
+            content="Half done.",
+            reasoning_content="thinking",
+            tool_calls=[
+                {"id": "call_1", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}
+            ],
+            output=[
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": "Half done."}],
+                },
+                {"type": "function_call", "call_id": "call_1", "name": "read_file", "arguments": "{}"},
+            ],
+        )
+        agent, session, sink, client, workspace = self._agent(
+            [tool_call("read_file", "{\"path\": \"note.txt\"}"), closing],
+            max_steps=1,
+        )
+        (workspace / "note.txt").write_text("hello\n", encoding="utf-8", newline="\n")
+        self.assertEqual(agent.ask("review"), "Half done.")
+        self.assertNotIn("tool_calls", session.messages[-1])
+        self.assertNotIn("output", session.messages[-1])
 
     def test_open_todos_are_continued_then_cleared(self):
         from foo_ai.agent import todo_nudge
@@ -2563,6 +2698,288 @@ class ClientTests(unittest.TestCase):
                 Client(provider).complete([{"role": "user", "content": "hi"}], None, None)
         self.assertIn("cannot reach ", str(caught.exception))
         self.assertIn("reset", str(caught.exception))
+
+    def test_responses_sends_effort_with_tools_and_replays_output(self):
+        def reply(body, requests):
+            if len(requests) == 1:
+                self.assertEqual(body["model"], "gpt-6.2-sol")
+                self.assertTrue(body["stream"])
+                self.assertFalse(body["store"])
+                self.assertEqual(body["reasoning"], {"effort": "high", "summary": "auto"})
+                self.assertEqual(body["include"], ["reasoning.encrypted_content"])
+                self.assertNotIn("reasoning_effort", body)
+                self.assertNotIn("stream_options", body)
+                self.assertNotIn("chat_template_kwargs", body)
+                self.assertEqual(body["tools"], [{"type": "function", "name": "read_file", "parameters": {"type": "object"}}])
+                self.assertEqual(
+                    body["input"],
+                    [
+                        {"role": "system", "content": "sys"},
+                        {"role": "user", "content": "hi"},
+                        {"type": "reasoning", "id": "rs_0", "encrypted_content": "prior"},
+                        {"type": "function_call", "call_id": "call_0", "name": "read_file", "arguments": "{}"},
+                        {"type": "function_call_output", "call_id": "call_0", "output": "body"},
+                    ],
+                )
+                output = [
+                    {
+                        "type": "reasoning",
+                        "id": "rs_1",
+                        "encrypted_content": "secret",
+                        "summary": [{"type": "summary_text", "text": "think"}],
+                    },
+                    {
+                        "type": "message",
+                        "role": "assistant",
+                        "content": [{"type": "output_text", "text": "Hi"}],
+                    },
+                    {
+                        "type": "function_call",
+                        "call_id": "call_1",
+                        "name": "read_file",
+                        "arguments": "{\"path\": \"a\"}",
+                        "status": "completed",
+                    },
+                ]
+                payload = sse(
+                    json.dumps({"type": "response.reasoning_summary_text.delta", "delta": "think"}),
+                    json.dumps({"type": "response.output_text.delta", "delta": "Hi"}),
+                    json.dumps(
+                        {
+                            "type": "response.output_item.added",
+                            "output_index": 2,
+                            "item": {"type": "function_call", "name": "read_file", "call_id": "call_1"},
+                        }
+                    ),
+                    json.dumps(
+                        {
+                            "type": "response.completed",
+                            "response": {
+                                "output": output,
+                                "usage": {
+                                    "input_tokens": 20,
+                                    "output_tokens": 5,
+                                    "input_tokens_details": {"cached_tokens": 4},
+                                },
+                            },
+                        }
+                    ),
+                )
+                return 200, "text/event-stream", payload
+            self.assertEqual(body["input"][-4]["encrypted_content"], "secret")
+            self.assertEqual(body["input"][-1]["call_id"], "call_1")
+            return (
+                200,
+                "application/json",
+                json.dumps(
+                    {
+                        "output": [
+                            {
+                                "type": "message",
+                                "content": [{"type": "output_text", "text": "Done."}],
+                            }
+                        ],
+                        "usage": {"input_tokens": 3, "output_tokens": 1},
+                    }
+                ),
+            )
+
+        server = HttpScript(reply)
+        port = server.start_and_port()
+        self.addCleanup(server.stop)
+        provider = Provider(
+            "openai",
+            f"http://127.0.0.1:{port}/v1",
+            "gpt-6.2-sol",
+            1_050_000,
+            "secret",
+            {"reasoning_effort": "high", "chat_template_kwargs": {"thinking": True}},
+            "responses",
+        )
+        messages = [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "hi"},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {"id": "call_0", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}
+                ],
+                "output": [
+                    {"type": "reasoning", "id": "rs_old", "summary": []},
+                    {"type": "reasoning", "id": "rs_0", "encrypted_content": "prior"},
+                    {"type": "function_call", "call_id": "call_0", "name": "read_file", "arguments": "{}"},
+                ],
+            },
+            {"role": "tool", "tool_call_id": "call_0", "name": "read_file", "content": "body"},
+        ]
+        sink = Sink()
+        completion = Client(provider).complete(
+            messages,
+            [{"type": "function", "function": {"name": "read_file", "parameters": {"type": "object"}}}],
+            sink,
+        )
+        self.assertEqual(server.requests[0]["path"], "/v1/responses")
+        self.assertEqual(server.requests[0]["headers"]["authorization"], "Bearer secret")
+        self.assertEqual(completion.content, "Hi")
+        self.assertEqual(completion.reasoning_content, "think")
+        self.assertEqual(completion.tool_calls[0]["id"], "call_1")
+        self.assertEqual(completion.tool_calls[0]["function"]["arguments"], "{\"path\": \"a\"}")
+        self.assertEqual(completion.output[0]["encrypted_content"], "secret")
+        self.assertEqual(sink.contents, ["Hi"])
+        self.assertEqual(sink.reasonings, ["think"])
+        self.assertEqual(sink.names, ["read_file"])
+        self.assertEqual(completion.usage["input_tokens"], 20)
+        messages.extend([
+            {"role": "assistant", "output": completion.output},
+            {"role": "tool", "tool_call_id": "call_1", "content": "file data"},
+        ])
+        again = Client(provider).complete(messages, None, sink)
+        self.assertEqual(again.content, "Done.")
+        self.assertNotIn("tools", server.requests[1]["body"])
+        self.assertEqual(sink.contents, ["Hi", "Done."])
+
+    def test_chat_request_omits_responses_output(self):
+        def reply(body, requests):
+            self.assertNotIn("output", body["messages"][1])
+            self.assertEqual(body["messages"][1]["content"], "kept")
+            return 200, "application/json", json.dumps(
+                {"choices": [{"message": {"content": "ok"}}]}
+            )
+
+        server = HttpScript(reply)
+        port = server.start_and_port()
+        self.addCleanup(server.stop)
+        provider = Provider("home", f"http://127.0.0.1:{port}/v1", "m", 1_000_000, "", {})
+        Client(provider).complete(
+            [
+                {"role": "user", "content": "hi"},
+                {"role": "assistant", "content": "kept", "output": [{"type": "reasoning"}]},
+            ],
+            None,
+            None,
+        )
+        self.assertEqual(server.requests[0]["path"], "/v1/chat/completions")
+
+    def test_responses_payload_include_and_store(self):
+        provider = Provider(
+            "openai",
+            "https://api.openai.com/v1",
+            "gpt-6.2-sol",
+            1_050_000,
+            "k",
+            {"include": ["reasoning.summary"]},
+            "responses",
+        )
+        body = _responses_payload(provider, [{"role": "user", "content": "hi"}], None)
+        self.assertEqual(body["include"], ["reasoning.summary", "reasoning.encrypted_content"])
+        provider = Provider(
+            "openai",
+            "https://api.openai.com/v1",
+            "gpt-6.2-sol",
+            1_050_000,
+            "k",
+            {"include": "reasoning.summary"},
+            "responses",
+        )
+        body = _responses_payload(provider, [{"role": "user", "content": "hi"}], None)
+        self.assertEqual(body["include"], ["reasoning.encrypted_content"])
+        output = [
+            {"type": "reasoning", "id": "rs_1", "summary": []},
+            {"type": "function_call", "call_id": "call_0", "name": "read_file", "arguments": "{}"},
+        ]
+        provider = Provider(
+            "openai", "https://api.openai.com/v1", "gpt-6.2-sol", 1_050_000, "k", {"store": True}, "responses"
+        )
+        body = _responses_payload(provider, [{"role": "assistant", "output": output}], None)
+        self.assertTrue(body["store"])
+        self.assertNotIn("include", body)
+        self.assertEqual(body["input"], output)
+
+    def test_responses_stream_keeps_arguments_and_announces_once(self):
+        def reply(body, requests):
+            payload = sse(
+                json.dumps(
+                    {
+                        "type": "response.output_item.added",
+                        "output_index": 0,
+                        "item": {"type": "function_call", "name": "read_file"},
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "response.function_call_arguments.done",
+                        "output_index": 0,
+                        "arguments": "{\"path\": \"a\"}",
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "response.output_item.done",
+                        "output_index": 0,
+                        "item": {"type": "function_call", "name": "read_file", "arguments": ""},
+                    }
+                ),
+            )
+            return 200, "text/event-stream", payload
+
+        server = HttpScript(reply)
+        port = server.start_and_port()
+        self.addCleanup(server.stop)
+        provider = Provider("openai", f"http://127.0.0.1:{port}/v1", "gpt-6.2-sol", 1_050_000, "", {}, "responses")
+        sink = Sink()
+        completion = Client(provider).complete([{"role": "user", "content": "hi"}], None, sink)
+        self.assertEqual(sink.names, ["read_file"])
+        self.assertEqual(completion.tool_calls[0]["function"]["arguments"], "{\"path\": \"a\"}")
+        self.assertEqual(completion.output[0]["call_id"], "call_0")
+
+    def test_responses_error_events(self):
+        cases = [
+            ({"type": "error", "code": "bad", "message": "boom"}, "boom"),
+            ({"type": "response.failed", "response": {"error": {"message": "failed"}}}, "failed"),
+            ({"error": {"message": "top"}}, "top"),
+            ({"type": "response.completed", "response": {"error": {"message": "bad"}}}, "bad"),
+        ]
+        for event, expected in cases:
+            def reply(body, requests, event=event):
+                return 200, "text/event-stream", sse(json.dumps(event))
+
+            server = HttpScript(reply)
+            port = server.start_and_port()
+            self.addCleanup(server.stop)
+            provider = Provider("openai", f"http://127.0.0.1:{port}/v1", "m", 1_000_000, "", {}, "responses")
+            with self.assertRaises(ChatError) as caught:
+                Client(provider).complete([{"role": "user", "content": "hi"}], None, None)
+            self.assertEqual(str(caught.exception), expected)
+
+    def test_responses_incomplete_round_keeps_output(self):
+        output = [{"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Half"}]}]
+
+        def reply(body, requests):
+            payload = sse(
+                json.dumps(
+                    {
+                        "type": "response.incomplete",
+                        "response": {
+                            "output": output,
+                            "usage": {"input_tokens": 3, "output_tokens": 1},
+                            "incomplete_details": {"reason": "max_output_tokens"},
+                        },
+                    }
+                )
+            )
+            return 200, "text/event-stream", payload
+
+        server = HttpScript(reply)
+        port = server.start_and_port()
+        self.addCleanup(server.stop)
+        provider = Provider("openai", f"http://127.0.0.1:{port}/v1", "m", 1_000_000, "", {}, "responses")
+        sink = Sink()
+        completion = Client(provider).complete([{"role": "user", "content": "hi"}], None, sink)
+        self.assertEqual(completion.content, "Half")
+        self.assertEqual(completion.output, output)
+        self.assertEqual(completion.usage["output_tokens"], 1)
+        self.assertEqual(sink.contents, ["Half"])
 
     def test_fallback_ids_count_kept_calls(self):
         calls = _normalize_calls([None, {"function": {"name": "shell", "arguments": "{}"}}])
@@ -3327,6 +3744,8 @@ class CliNotifyTests(unittest.TestCase):
                 encoding="utf-8",
                 newline="\n",
             )
+            launch = Path(directory) / "launch.toml"
+            launch.write_text('default_provider = "home"\n', encoding="utf-8", newline="\n")
             env = {
                 "FOO_AI_CONFIG_DIR": empty,
                 "FOO_AI_BASE_URL": f"http://127.0.0.1:{port}/v1",
@@ -3336,7 +3755,16 @@ class CliNotifyTests(unittest.TestCase):
                 "foo_ai.notify.post_ntfy", side_effect=lambda *args: sent.append(args)
             ), mock.patch("sys.stdout", stdout), mock.patch("sys.stderr", stderr):
                 code = main(
-                    ["--notify", "--config", str(settings), "--workspace", directory, "hi"]
+                    [
+                        "--notify",
+                        "--config",
+                        str(settings),
+                        "--launch",
+                        str(launch),
+                        "--workspace",
+                        directory,
+                        "hi",
+                    ]
                 )
         self.assertEqual(code, 0, stderr.getvalue())
         self.assertEqual(sent, [("foo-abc", "Foo AI is ready", "hi", "white_check_mark")])
@@ -3362,6 +3790,8 @@ class CliNotifyTests(unittest.TestCase):
                     encoding="utf-8",
                     newline="\n",
                 )
+                launch = Path(directory) / "launch.toml"
+                launch.write_text('default_provider = "home"\n', encoding="utf-8", newline="\n")
                 env = {
                     "FOO_AI_CONFIG_DIR": empty,
                     "FOO_AI_BASE_URL": f"http://127.0.0.1:{port}/v1",
@@ -3375,6 +3805,8 @@ class CliNotifyTests(unittest.TestCase):
                             *flags,
                             "--config",
                             str(settings),
+                            "--launch",
+                            str(launch),
                             "--workspace",
                             directory,
                             "hi",
@@ -3716,6 +4148,8 @@ class CliIntegrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as named:
             settings = Path(named) / "page.toml"
             settings.write_text("this is not toml {\n", encoding="utf-8")
+            launch = Path(directory) / "launch.toml"
+            launch.write_text('default_provider = "home"\n', encoding="utf-8")
             env = {
                 "FOO_AI_BASE_URL": f"http://127.0.0.1:{port}/v1",
                 "FOO_AI_CONFIG_DIR": directory,
@@ -3724,7 +4158,16 @@ class CliIntegrationTests(unittest.TestCase):
                 "sys.stdout", stdout
             ), mock.patch("sys.stderr", stderr):
                 code = main(
-                    ["--notify", "--config", str(settings), "--workspace", directory, "hi"]
+                    [
+                        "--notify",
+                        "--config",
+                        str(settings),
+                        "--launch",
+                        str(launch),
+                        "--workspace",
+                        directory,
+                        "hi",
+                    ]
                 )
         self.assertEqual(code, 0, stderr.getvalue())
         self.assertEqual(stderr.getvalue().count("page.toml"), 1)

@@ -26,13 +26,13 @@ User:
 {"role": "user", "content": "the stripped user text"}
 ```
 
-Assistant, final answer. `content` is a string, `""` when the server sent none. `reasoning_content` is always present, `""` when the server sent none. There is no `tool_calls` key.
+Assistant, final answer. `content` is a string, `""` when the server sent none. `reasoning_content` is always present, `""` when the server sent none. There is no `tool_calls` key. A Responses turn adds `output` when that array is non-empty.
 
 ```json
 {"role": "assistant", "content": "Done.", "reasoning_content": ""}
 ```
 
-Assistant, tool turn. `content` is JSON `null` when the server's content was empty or null. `tool_calls` is present only when there is at least one call. Each call's `arguments` stays the argument characters the server sent, as a string, and is not parsed and written again. A missing id becomes `call_0`, `call_1`, ... from the call's position in this message. `type` is `function`.
+Assistant, tool turn. `content` is JSON `null` when the server's content was empty or null. `tool_calls` is present only when there is at least one call. Each call's `arguments` stays the argument characters the server sent, as a string, and is not parsed and written again. A missing id becomes `call_0`, `call_1`, ... from the call's position in this message. `type` is `function`. A Responses turn adds `output` when that array is non-empty.
 
 ```json
 {
@@ -50,6 +50,20 @@ Assistant, tool turn. `content` is JSON `null` when the server's content was emp
 ```
 
 While streaming, a non-string arguments fragment is appended with `json.dumps` of that fragment and the default separators. Fragments that share an index form one call. The id is replaced by the latest non-empty id fragment, not concatenated. The name and the arguments string are concatenated. See [Provider](provider.md).
+
+`output` is the Responses API item array the server finished with, stored as it arrived and sent back on the next request. A chat request drops the key, so one conversation can move between the two APIs. The closing round after the step budget stores no tool calls, so it stores no `output` either. See [Provider](provider.md).
+
+```json
+{
+  "role": "assistant",
+  "content": "Done.",
+  "reasoning_content": "",
+  "output": [
+    {"type": "reasoning", "id": "rs_1", "encrypted_content": "gAAAA…", "summary": []},
+    {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Done."}]}
+  ]
+}
+```
 
 Tool result. `name` is the function name. The synthetic repair result uses `""`.
 

@@ -148,7 +148,9 @@ owns: a blank `reasoning effort` drops that key, so the block can send
 `thinking` alone, and any other key of the block passes through as it is. The
 fields are hidden for a provider whose body carries no such block, which is
 `deepseek-flash_1` and every other cloud provider, and a save that posts them
-for one is refused.
+for one is refused. `api` and an `extra_body.reasoning` table are not the
+sheet's fields: a save leaves both as the file has them, so they are set by
+hand. See [Provider](provider.md).
 
 The stage head's `thinking`, `verbose`, and `auto-approve` checkboxes are the
 turn options. Each one is written to the settings file as it changes, so they
@@ -218,7 +220,7 @@ The page is a document plus a small JSON API. Every write is a `POST` with
 | `POST /api/channel` | `{"url": "http://..."}` joins that channel service and saves the url, and `{"url": ""}` leaves it and clears the url. A `token` field joins with that token and saves it when the join succeeds. The answer carries `ok`, and `name` with `url` when it joined. See [Channel](#channel). |
 | `POST /api/channel/token` | `{"token": "..."}` writes `[channel] token` and keeps the url, and `{"token": ""}` clears the stored token and leaves the service. The answer is `{"ok": true, "token_set": true}`, where `token_set` says the file holds one. A token shorter than 16 characters, or one with a space inside it, is refused. |
 | `POST /api/provider` | `{"name": "..."}` switches provider while idle. |
-| `POST /api/provider/save` | `{"name": "...", "base_url": "...", "model": "...", "context_window": N, "api_key": "...", "chat_template_kwargs": {"reasoning_effort": "...", "thinking": true}}` writes that provider to the settings file and switches to it. An absent `api_key` keeps the stored key, and `""` clears it. An absent `chat_template_kwargs` keeps the body as it is, and a provider that sends none refuses one. |
+| `POST /api/provider/save` | `{"name": "...", "base_url": "...", "model": "...", "context_window": N, "api_key": "...", "chat_template_kwargs": {"reasoning_effort": "...", "thinking": true}}` writes that provider to the settings file and switches to it. An absent `api_key` keeps the stored key, and `""` clears it. An absent `chat_template_kwargs` keeps the body as it is, and a provider that sends none refuses one. The request writes no `api` key and no `extra_body.reasoning` table, so both stay as the file has them. |
 | `POST /api/workspace` | `{"path": "..."}` loads another workspace while idle. A folder another session holds is refused, and the open folder stays. |
 | `POST /api/answer` | `{"answers": [{"id": "...", "selected": ["..."]}]}` answers a waiting `ask` question. |
 

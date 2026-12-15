@@ -33,7 +33,7 @@ The request URL is `base_url` with one trailing slash removed, then `/chat/compl
 Inside the file, apply tables in this order:
 
 1. `default_provider`, when it is a non-blank string.
-2. Each `[providers.{name}]` table. A name that is not built in starts as a copy of `home`: the same URL, model, context window, empty key, and home's extra body. The table then replaces a field only when that key is present. A non-blank `base_url` or `model` replaces that field. An `api_key` key that is not null replaces the key, and `""` clears it. `context_window` becomes an integer. A bool, a negative number, or any other value that is not an integer, a float, or a digit string becomes `0`. A float is truncated toward zero. Underscores in a digit string are removed, so `"1_000_000"` is `1000000`. When `extra_body` is a table, that object replaces the provider's extra body. It is not deep-merged. Omitting `extra_body` on a new name leaves home's thinking flags in place.
+2. Each `[providers.{name}]` table. A name that is not built in starts as a copy of `home`: the same URL, model, context window, empty key, and home's extra body. The table then replaces a field only when that key is present. A non-blank `base_url` or `model` replaces that field. An `api_key` key that is not null replaces the key, and `""` clears it. `context_window` becomes an integer. A bool, a negative number, or any other value that is not an integer, a float, or a digit string becomes `0`. A float is truncated toward zero. Underscores in a digit string are removed, so `"1_000_000"` is `1000000`. When `extra_body` is a table, that object replaces the provider's extra body. It is not deep-merged. Omitting `extra_body` on a new name leaves home's thinking flags in place. `api` is `chat` or `responses`. Any other value fails. Omitting `api` leaves `chat`.
 3. A legacy `[provider]` table, if present. Its `name` field selects which provider it updates. With no `name`, it updates the default chosen so far. The same field rules apply. If the file has no `default_provider` key, this name becomes the default. If `default_provider` is present, it stays the selection and the legacy table only updates that named provider.
 
 The desktop page reads one more file after the launch file: the settings file it
@@ -85,7 +85,7 @@ Each completion is a streaming `POST`. The socket read is bounded by the caller'
 
 Build the JSON object in this order. A later step overwrites an earlier key of the same name. `extra_body` is a shallow update: a nested table replaces that key, it does not merge into it.
 
-1. `model`, `messages`, and `stream: true`.
+1. `model`, `messages`, and `stream: true`. An assistant message's `output` key is omitted. That key is only for the Responses API.
 2. `tools`, only when the caller passed a list. The summary call passes no list, and the key is omitted. An empty list would send `"tools": []`. Normal rounds send the nine built-in tools, then `run_skill` when a skill is loaded, then MCP tools.
 3. Shallow-merge `extra_body`.
 4. If `stream_options` is still absent, set it to `{"include_usage": true}`. An extra body that already set `stream_options` wins.
@@ -104,6 +104,49 @@ Do not add `temperature` or `max_tokens` unless they arrive inside `extra_body`.
 ```
 
 HTTP errors raise `ChatError` with `HTTP {status} from {url}: {body}`. Decode the body as UTF-8 with invalid bytes replaced, and keep the first 2,000 characters. A connection failure raises `ChatError` with `cannot reach {url}: {reason}`. The agent loop does not retry either one.
+
+The rules above are `api = "chat"`, the default. `home` and `deepseek-flash_1` stay on it. `chat_template_kwargs.reasoning_effort` is a local-server flag and is not the OpenAI parameter.
+
+## Responses API
+
+Use `api = "responses"` for `gpt-6.2-sol` or `gpt-6.2-astra`. Both require Responses for function calling and accept `low`, `medium`, `high`, `xhigh`, and `max`. Start with `medium`. Set `effort` under `[providers.openai.extra_body.reasoning]` in `foo-ai.toml`, as shown in [the example settings](../foo-ai.example.toml). The flat `reasoning_effort` setting under `[providers.openai.extra_body]` also works and takes precedence if both are set. The CLI's `--show-thinking` and the desktop's Thinking toggle control the display of reasoning summaries. The desktop page writes no `api` key and no `reasoning` table: a provider it saves keeps a `reasoning` table already in the file and leaves `api` as written, so both are set by hand. [OpenAI's GPT-6.2 guide](https://developers.openai.com/api/docs/guides/latest-model?model=gpt-6.2-astra)
+
+The URL is `base_url` with one trailing slash removed. A `/chat/completions` suffix is removed. `/responses` is then appended unless the URL already ends with it.
+
+Build the JSON object in this order. A later step overwrites an earlier key of the same name.
+
+1. `model`, `input`, `stream: true`, and `store: false`.
+2. `tools`, only when the caller passed a list. A chat tool `{type: "function", function: {name, description, parameters}}` becomes `{type: "function", name, description, parameters}`. A tool that is not that shape is sent as given. The summary call passes no list, and the key is omitted.
+3. `reasoning`. Copy `extra_body.reasoning` when it is a table. A string `extra_body.reasoning_effort` sets `reasoning.effort` and is not sent as its own key. When `reasoning` is sent and `summary` is absent, set `summary` to `auto`.
+4. Shallow-merge the remaining `extra_body` after dropping `stream_options` and `chat_template_kwargs`. When `store` is `false`, add `reasoning.encrypted_content` to `include` so the transcript can carry reasoning state across requests. An `include` that is not an array is replaced by a one-element array.
+
+`input` is the transcript, in order:
+
+| Message | Item |
+| --- | --- |
+| `system`, `user`, or `developer` | `{role, content}`. Content that is not a string becomes `""`. |
+| assistant with a non-empty `output` list | Those items, in order. When `store` is `false`, omit any reasoning item without encrypted content. |
+| assistant without `output` | `{role: "assistant", content}` when content is a non-empty string, then one `function_call` per tool call: `call_id`, `name`, and string `arguments`. |
+| `tool` | `{type: "function_call_output", call_id, output}`. Output that is not a string becomes `""`. |
+
+The same SSE line rules apply. Branch on `type` inside the `data:` payload. Ignore any other type.
+
+| Type | Handling |
+| --- | --- |
+| `error`, `response.failed` | `ChatError` with the error message. A top-level `error` that is present does the same. |
+| `response.output_text.delta` | Append `delta` when it is a non-empty string, and stream it. |
+| `response.reasoning_summary_text.delta` | Append `delta` when it is a non-empty string, and stream it as reasoning. |
+| `response.reasoning_text.delta` | Append `delta` only when no summary delta has been seen. |
+| `response.output_item.added` | When the item is a `function_call` with a name, tell the CLI to print `→` with that name. The call id and the `output_index` decide whether that call was already announced, so one call prints once. |
+| `response.output_item.done` | Keep the item by `output_index`. |
+| `response.function_call_arguments.done` | Keep the event's string by `output_index`. It fills in a finished item whose `arguments` is not a non-empty string; a non-empty string on the item wins. |
+| `response.completed`, `response.incomplete` | Keep `response.output` and `response.usage`. An object `response.error` is a `ChatError`. `response.output` replaces the items kept from `output_item.done`. |
+
+A one-shot JSON body with an `output` array uses the same item rules and skips the delta rules. Text is the `text` of each `message` content part. Reasoning is the summary text, or the `reasoning_text` parts when there is no summary. Tool calls are the `function_call` items. A body whose `error` is present raises `ChatError` with that message. A body with no `output` array raises `ChatError` with `unexpected response: ` plus the first 500 characters.
+
+When the stream produced no content, no reasoning, and no output items, but it did produce raw lines and none of those lines started with `data:`, join the raw lines and parse them as one Responses JSON body. If that parse fails, raise `ChatError` with `server closed the stream without a completed response`.
+
+Finished tool calls use `call_id`, or `call_{position}` when `call_id` is missing or empty, and that id is written onto the item as well, so the replayed `function_call` and its result name the same call. `arguments` is a string. The session stores the output array on the assistant message as `output` when it is non-empty. The next request sends those items back, including the encrypted reasoning item that `store: false` requires. `content` and `reasoning_content` are still stored, as on a chat turn. The closing round after the step budget stores no tool calls, so it stores no `output` either: a `function_call` item without its result is rejected on the next request.
 
 ## Response
 
@@ -127,7 +170,7 @@ If the stream produced no content, no reasoning, and no tool calls, but it did p
 
 A one-shot JSON body uses `choices[0].message`, not `delta`. `content` defaults to `""`. Reasoning is `reasoning_content`, else `reasoning`, else `""`. `tool_calls` defaults to an empty list. A body without `choices[0].message` raises `ChatError` with `unexpected response: ` plus the first 500 characters of the JSON text. Parse `usage` from the top-level object.
 
-The finished assistant message has `content` and `reasoning_content` as strings. Add `tool_calls` only when the list is non-empty. Normalize each call to `type: "function"`, an id or `call_{position}`, and string arguments. The session layer then stores that message, setting `content` to null for a tool turn whose content is empty. See [Session](session.md).
+The finished assistant message has `content` and `reasoning_content` as strings. Add `tool_calls` only when the list is non-empty. Normalize each call to `type: "function"`, an id or `call_{position}`, and string arguments. The session layer then stores that message, setting `content` to null for a tool turn whose content is empty. A Responses turn also stores `output` when that array is non-empty. See [Session](session.md).
 
 ## Usage line
 
@@ -135,7 +178,7 @@ Parse a usage object into prompt tokens, completion tokens, cache hit tokens, an
 
 - Prompt is `prompt_tokens`. When that count is 0, use `input_tokens + cache_creation_input_tokens + cache_read_input_tokens`.
 - Completion is `completion_tokens`. When that count is 0, use `output_tokens`.
-- Hit is `prompt_cache_hit_tokens`. When that is 0, use `prompt_tokens_details.cached_tokens` if that details value is an object. When that is also 0, use `cache_read_input_tokens`.
+- Hit is `prompt_cache_hit_tokens`. When that is 0, use `prompt_tokens_details.cached_tokens` if that details value is an object. When that is also 0, use `input_tokens_details.cached_tokens` if that details value is an object. When that is also 0, use `cache_read_input_tokens`.
 - Miss is `prompt_cache_miss_tokens`. When miss is 0, hit is greater than 0, and prompt is greater than hit, set miss to `prompt - hit`.
 - `completion_tokens_details.reasoning_tokens` may be present. It is not printed.
 

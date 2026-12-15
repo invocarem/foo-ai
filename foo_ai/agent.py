@@ -119,6 +119,7 @@ class Agent:
                 completion.content,
                 completion.reasoning_content,
                 completion.tool_calls,
+                completion.output,
             )
             self.session.save()
             if not completion.tool_calls:
@@ -165,7 +166,16 @@ class Agent:
             if self.sink is not None:
                 self.sink.content(_STOP)
             return _STOP
-        self.session.add_assistant(completion.content, completion.reasoning_content, [])
+        # Tool calls in this round are not run, so the output items that carry
+        # them go with them: a function_call replayed without its result is
+        # rejected on the next request.
+        output = [] if completion.tool_calls else completion.output
+        self.session.add_assistant(
+            completion.content,
+            completion.reasoning_content,
+            [],
+            output,
+        )
         self.session.save()
         return completion.content
 

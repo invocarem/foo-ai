@@ -4,7 +4,7 @@ Every stored assistant message includes `reasoning_content`. Thinking models rej
 
 Before each model round, fit the stored transcript to the context window, then send that transcript. Below the trigger nothing is rewritten: the request is the stored messages, not a shortened copy. Compression, summary, and discard each change the stored session and are saved before the request is sent. A later step in the same fit sees the saved result.
 
-The character size of a transcript is the sum, over its messages, of the character lengths of `content`, `reasoning_content`, `name`, and each tool call's function name and arguments. A missing or null value adds nothing. Do not count roles, tool-call ids, JSON punctuation, or the tools schema.
+The character size of a transcript is the sum, over its messages, of the character lengths of `content`, `reasoning_content`, `name`, each tool call's function name and arguments, and each output item's `encrypted_content`. A missing or null value adds nothing. The text of an `output` item is not counted again, because it repeats `content` and `reasoning_content`. Do not count roles, tool-call ids, JSON punctuation, or the tools schema.
 
 ## Token estimate
 

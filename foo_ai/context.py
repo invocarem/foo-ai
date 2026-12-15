@@ -29,6 +29,25 @@ def transcript_chars(messages: list[dict]) -> int:
                 total += len(name)
             if isinstance(arguments, str):
                 total += len(arguments)
+        output = message.get("output")
+        if isinstance(output, list):
+            total += _encrypted_chars(output)
+    return total
+
+
+def _encrypted_chars(output: list) -> int:
+    """The encrypted reasoning a Responses turn sends back.
+
+    The text of those items repeats ``content`` and ``reasoning_content``, which
+    are counted already, so only the encrypted blob is extra. It travels with
+    the next request and is billed as input.
+    """
+    total = 0
+    for item in output:
+        if isinstance(item, dict):
+            value = item.get("encrypted_content")
+            if isinstance(value, str):
+                total += len(value)
     return total
 
 

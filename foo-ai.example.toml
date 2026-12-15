@@ -18,3 +18,13 @@ thinking = true
 base_url = "https://api.deepseek.com/v1"
 model = "deepseek-flash"
 # api_key = ""
+
+[providers.openai]
+api = "responses"
+base_url = "https://api.openai.com/v1"
+model = "gpt-6.2-sol"
+context_window = 1050000
+# api_key = ""
+
+[providers.openai.extra_body.reasoning]
+effort = "medium"

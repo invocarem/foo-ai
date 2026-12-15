@@ -48,6 +48,10 @@ def parse_usage(raw: object) -> Usage:
         if isinstance(details, dict):
             hit = count(details.get("cached_tokens"))
     if hit == 0:
+        details = raw.get("input_tokens_details")
+        if isinstance(details, dict):
+            hit = count(details.get("cached_tokens"))
+    if hit == 0:
         hit = count(raw.get("cache_read_input_tokens"))
     miss = count(raw.get("prompt_cache_miss_tokens"))
     if miss == 0 and hit > 0 and prompt > hit:
