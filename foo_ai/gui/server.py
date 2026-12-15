@@ -259,6 +259,9 @@ class Handler(BaseHTTPRequestHandler):
         hub = self.server.hub
         if path == "/api/state":
             return self._json(hub.state())
+        if path == "/api/provider":
+            name = parse_qs(url.query).get("name", [""])[0]
+            return self._json(hub.provider_details(name))
         if path == "/api/history":
             return self._json({"messages": hub.history()})
         if path == "/api/events":

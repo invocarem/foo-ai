@@ -125,13 +125,14 @@ user message, as in the CLI. The page handles `/jobs` and `/stop` itself: it
 reads the `background` array from `/api/state`, prints the same text as the CLI
 into the activity log, and posts `/api/shell/stop` for a stop.
 
-Settings is a sheet for the provider the page is on. **Provider** shows its
-name and edits its base URL, model, context window, and API key. `Save provider`
-writes that provider to the settings file named in the section, switches to it,
-and closes the sheet; `Enter` in one of its fields does the same. `Save & close`,
-the close button, the scrim, and `Esc` write a block that changed and then
-close, so a field typed and closed is kept the same way the notification block
-is; `Cancel` closes the sheet without writing. When that
+Settings has a provider selector. Choosing a name reads that provider's base
+URL, model, context window, API-key state, and local reasoning fields into the
+sheet without changing the provider the session is using. `Save provider`
+writes the selected provider to the settings file named in the section,
+switches to it, and closes the sheet; `Enter` in one of its fields does the same.
+`Save & close`, the close button, the scrim, and `Esc` write a block that
+changed and then close, so a field typed and closed is kept the same way the
+notification block is; `Cancel` closes the sheet without writing. When that
 provider's table has no `extra_body`, the save also writes the one the request
 already sends, so `home` keeps this block in the file:
 
@@ -206,6 +207,7 @@ The page is a document plus a small JSON API. Every write is a `POST` with
 | `GET /` | The document. |
 | `GET /static/<file>` | `styles.css`, `app.js`, and `favicon.svg` from the package. |
 | `GET /api/state` | Workspace, provider, providers, the settings file, step budget, skills, MCP lines, session facts, toggles, the notification, the channel, the background list, and the last context line. The provider carries `api_key_set`, never the key, and `chat_template_kwargs`, or `null` for a provider that sends no local reasoning block. `notify` carries `enabled` and `topic`. `channel` carries `url`, `name`, `connected`, and `token_set`, which says the settings file holds a token; never the token itself. `background` is an array of `{id, command, status, exit, output}` in start order. `status` is `running` or `exited`. `exit` is `null` while it runs, and the exit code after. `output` is the captured tail, at most 20,000 characters. A stopped entry is removed, so it is not in the array. |
+| `GET /api/provider?name=NAME` | The editable fields for one known provider, for the Settings selector. It carries `api_key_set`, never the key, and does not switch the active provider. |
 | `GET /api/history` | The resumed transcript, one object per stored message. |
 | `GET /api/events?after=N` | The events after sequence `N`, the status, the pending command, the background list, and the last context line. The background list is the same `background` array `GET /api/state` returns. |
 | `GET /api/browse?path=DIR` | The folders under one directory, for the workspace picker: `{"ok": true, "path": "...", "parent": "..." or null, "entries": [{"name": "...", "path": "..."}]}`. No `path` reads the open workspace, a file path names its own folder, and a path that is not there answers `{"ok": false, "error": "no such folder: ..."}`. |

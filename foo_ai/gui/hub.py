@@ -91,6 +91,18 @@ def window_from_json(value: object) -> int | None:
     return None
 
 
+def provider_view(provider) -> dict:
+    """The editable provider fields the page may read; never expose the key."""
+    return {
+        "name": provider.name,
+        "model": provider.model,
+        "base_url": provider.base_url,
+        "context_window": provider.context_window,
+        "api_key_set": bool(provider.api_key),
+        "chat_template_kwargs": local_reasoning(provider.extra_body),
+    }
+
+
 def reasoning_from_json(value: object) -> dict | None:
     """The local reasoning block from the page, or ``None`` when it sends none.
 
@@ -518,16 +530,7 @@ class Hub:
             background = [] if agent is None else agent.toolbox.jobs_state()
             return {
                 "workspace": str(self.workspace),
-                "provider": None
-                if provider is None
-                else {
-                    "name": provider.name,
-                    "model": provider.model,
-                    "base_url": provider.base_url,
-                    "context_window": provider.context_window,
-                    "api_key_set": bool(provider.api_key),
-                    "chat_template_kwargs": local_reasoning(provider.extra_body),
-                },
+                "provider": None if provider is None else provider_view(provider),
                 "providers": list(self.providers),
                 "settings_file": None if self.user_config is None else str(self.user_config),
                 "max_steps": None if self.agent is None else self.agent.max_steps,
@@ -560,6 +563,18 @@ class Hub:
             return known_providers(user_config=self.user_config)
         except ConfigError:
             return []
+
+    def provider_details(self, name: str) -> dict:
+        """Read one provider for the Settings selector without switching to it."""
+        name = name.strip()
+        if name == "":
+            return {"ok": False, "error": "the provider name is empty"}
+        with self._lock:
+            try:
+                config = load_config(name, workspace=self.workspace, user_config=self.user_config)
+            except ConfigError as exc:
+                return {"ok": False, "error": str(exc)}
+            return {"ok": True, "provider": provider_view(config.provider)}
 
     def history(self) -> list[dict]:
         """The resumed transcript, as the cards the page draws on load."""
@@ -1201,17 +1216,7 @@ class Hub:
             self.providers = self._providers()
             provider = config.provider
         self._emit("notice", f"Provider {provider.name} · {provider.model} saved")
-        return {
-            "ok": True,
-            "provider": {
-                "name": provider.name,
-                "model": provider.model,
-                "base_url": provider.base_url,
-                "context_window": provider.context_window,
-                "api_key_set": bool(provider.api_key),
-                "chat_template_kwargs": local_reasoning(provider.extra_body),
-            },
-        }
+        return {"ok": True, "provider": provider_view(provider)}
 
     def set_workspace(self, raw: str) -> dict:
         raw = raw.strip()

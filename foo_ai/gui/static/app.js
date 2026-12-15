@@ -81,6 +81,9 @@ let pollTimer = null;
 let pollBusy = false;
 let pollAgain = false;
 let toastTimer = null;
+let settingsProviderState = null;
+let settingsProviderRequest = 0;
+let settingsProviderLoading = false;
 
 /* ------------------------------------------------------------------ fetch */
 
@@ -1194,6 +1197,18 @@ function fact(rows, label, value, title) {
   rows.append(row);
 }
 
+function fillProviderOptions(select, selected) {
+  select.textContent = '';
+  const names = state.providers.length ? state.providers : [selected].filter(Boolean);
+  for (const name of names) {
+    const option = document.createElement('option');
+    option.value = name;
+    option.textContent = name;
+    select.append(option);
+  }
+  select.value = selected || '';
+}
+
 function applyState(data) {
   state.workspace = data.workspace || '';
   state.providers = data.providers || [];
@@ -1249,16 +1264,7 @@ function applyState(data) {
     fact(providerFacts, 'url', data.provider.base_url, data.provider.base_url);
   }
 
-  const select = $('provider-select');
-  select.textContent = '';
-  const names = state.providers.length ? state.providers : [state.providerName].filter(Boolean);
-  for (const name of names) {
-    const option = document.createElement('option');
-    option.value = name;
-    option.textContent = name;
-    select.append(option);
-  }
-  select.value = state.providerName;
+  fillProviderOptions($('provider-select'), state.providerName);
 
   const skills = $('skills');
   skills.textContent = '';
@@ -1373,22 +1379,19 @@ function togglePane(side) {
   $(`toggle-${side}`).setAttribute('aria-pressed', String(!off));
 }
 
-/* The sheet shows the provider the page is on; Save writes it to the settings
-   file and switches to it, and closing the sheet writes a block that changed
-   the same way. The key is write-only: the page never reads it.
-   The local reasoning block is shown only for a provider that sends one, so a
-   cloud provider has no fields for a body it never carries. */
-function reasoningBlock() {
-  const provider = state.provider;
+/* The sheet can inspect any known provider without changing the active one.
+   Save writes the selected provider to the settings file and switches to it.
+   The key is write-only: the page sees only whether one is set. The local
+   reasoning block is shown only for a provider that sends one, so a cloud
+   provider has no fields for a body it never carries. */
+function reasoningBlock(provider) {
   const block = provider && provider.chat_template_kwargs;
   return block && typeof block === 'object' ? block : null;
 }
 
-function fillProviderForm() {
-  const provider = state.provider;
-  settingsFile.textContent = state.settingsFile || '–';
-  settingsFile.title = state.settingsFile || '';
-  settingsProvider.value = provider ? provider.name : '';
+function fillProviderFields(provider) {
+  settingsProviderState = provider || null;
+  fillProviderOptions(settingsProvider, provider ? provider.name : '');
   settingsBaseUrl.value = provider ? provider.base_url : '';
   settingsModel.value = provider ? provider.model : '';
   settingsWindow.value = provider ? String(provider.context_window) : '';
@@ -1397,12 +1400,18 @@ function fillProviderForm() {
   settingsKey.placeholder = provider && provider.api_key_set
     ? 'set · leave blank to keep it'
     : 'no key';
-  const block = reasoningBlock();
+  const block = reasoningBlock(provider);
   settingsReasoning.hidden = block === null;
   settingsEffort.value = block && typeof block.reasoning_effort === 'string'
     ? block.reasoning_effort
     : '';
   settingsThinkingParam.checked = block !== null && block.thinking === true;
+}
+
+function fillProviderForm() {
+  settingsFile.textContent = state.settingsFile || '–';
+  settingsFile.title = state.settingsFile || '';
+  fillProviderFields(state.provider);
   const notify = state.notify || { enabled: false, topic: '' };
   notifyEnabled.checked = notify.enabled === true;
   notifyTopic.value = notify.topic || '';
@@ -1434,6 +1443,45 @@ function openSettings() {
   settingsBaseUrl.select();
 }
 
+function cancelSettingsProviderLoad() {
+  if (!settingsProviderLoading) return;
+  settingsProviderRequest += 1;
+  settingsProviderLoading = false;
+  setBusy(false);
+}
+
+async function loadSettingsProvider(name) {
+  const previous = settingsProviderState;
+  if (!name) return;
+  if (previous && name === previous.name) {
+    cancelSettingsProviderLoad();
+    return;
+  }
+  const request = ++settingsProviderRequest;
+  settingsProviderLoading = true;
+  setBusy(true, `reading ${name}…`);
+  try {
+    const query = new URLSearchParams({ name });
+    const result = await fetchJson(`/api/provider?${query}`);
+    /* Keyboard input can select again while the busy layer is visible. A late
+       answer must not put the first provider's fields under the second name. */
+    if (request !== settingsProviderRequest || settingsProvider.value !== name) return;
+    if (!result.ok || !result.provider) {
+      throw new Error(result.error || 'the provider was refused');
+    }
+    fillProviderFields(result.provider);
+  } catch (error) {
+    if (request !== settingsProviderRequest || settingsProvider.value !== name) return;
+    settingsProvider.value = previous ? previous.name : '';
+    toast(String(error.message || error), 'bad');
+  } finally {
+    if (request === settingsProviderRequest) {
+      settingsProviderLoading = false;
+      setBusy(false);
+    }
+  }
+}
+
 function hideSettings() {
   settingsLayer.hidden = true;
 }
@@ -1442,7 +1490,7 @@ function hideSettings() {
    was typed or cleared, and the reasoning keys when that block is shown. */
 function providerBody() {
   const body = {
-    name: state.providerName,
+    name: settingsProvider.value,
     base_url: settingsBaseUrl.value.trim(),
     model: settingsModel.value.trim(),
     context_window: settingsWindow.value.trim(),
@@ -1463,13 +1511,15 @@ function providerBody() {
    field that differs from the saved one. Closing an untouched sheet writes
    nothing. */
 function providerChanged() {
-  const provider = state.provider;
+  const provider = settingsProviderState;
   if (!provider) return false;
+  if (provider.name !== state.providerName) return true;
+  if (settingsProvider.value !== provider.name) return true;
   if (settingsBaseUrl.value.trim() !== (provider.base_url || '')) return true;
   if (settingsModel.value.trim() !== (provider.model || '')) return true;
   if (settingsWindow.value.trim() !== String(provider.context_window)) return true;
   if (settingsKeyClear.checked || settingsKey.value !== '') return true;
-  const block = reasoningBlock();
+  const block = reasoningBlock(provider);
   if (!block) return false;
   const effort = typeof block.reasoning_effort === 'string' ? block.reasoning_effort : '';
   return settingsEffort.value.trim() !== effort
@@ -1485,8 +1535,16 @@ function notifyChanged() {
 /* Write the provider block. Returns the saved provider, or null when the save
    was refused; the toast says why and the fields keep the edit. */
 async function writeProvider() {
-  if (!state.providerName) {
+  if (!settingsProvider.value) {
     toast('No provider to save.', 'bad');
+    return null;
+  }
+  if (
+    settingsProviderLoading
+    || !settingsProviderState
+    || settingsProvider.value !== settingsProviderState.name
+  ) {
+    toast('Wait for the provider settings to load.', 'bad');
     return null;
   }
   setBusy(true, 'saving the provider…');
@@ -1649,6 +1707,10 @@ async function writeChannelToken() {
    the toast can say why. Closing an untouched sheet writes nothing. */
 async function closeSettings() {
   if (settingsLayer.hidden) return;
+  if (settingsProviderLoading) {
+    toast('Wait for the provider settings to load.', 'bad');
+    return;
+  }
   let provider = null;
   let notify = null;
   let channel = null;
@@ -1675,6 +1737,7 @@ async function closeSettings() {
 
 /* Cancel drops the edits: the next open fills the fields from the saved state. */
 function cancelSettings() {
+  cancelSettingsProviderLoad();
   hideSettings();
 }
 
@@ -1772,6 +1835,7 @@ function wire() {
   $('settings-cancel').addEventListener('click', cancelSettings);
   $('settings-scrim').addEventListener('click', closeSettings);
   $('settings-form').addEventListener('submit', (event) => event.preventDefault());
+  settingsProvider.addEventListener('change', (event) => loadSettingsProvider(event.target.value));
   $('settings-provider-save').addEventListener('click', saveProviderSettings);
   $('settings-notify-save').addEventListener('click', saveNotifySettings);
   $('settings-notify-test').addEventListener('click', testNotify);

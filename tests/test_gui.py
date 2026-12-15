@@ -471,6 +471,8 @@ class GuiServerTests(unittest.TestCase):
         # the save-and-close button next to the one that drops the edits.
         self.assertIn(b"settings-save-close", body)
         self.assertIn(b"cancelSettings", body)
+        self.assertIn(b"loadSettingsProvider", body)
+        self.assertIn(b"name: settingsProvider.value", body)
         status, body = request(self.base, "/")
         self.assertEqual(status, 200)
         self.assertIn(b"Notification", body)
@@ -481,6 +483,9 @@ class GuiServerTests(unittest.TestCase):
         self.assertIn(b'id="settings-channel-token"', body)
         self.assertIn(b'id="settings-channel-token-clear"', body)
         self.assertIn(b'id="settings-channel-connect"', body)
+        # The Settings provider is a selector, not the old read-only name.
+        self.assertIn(b'<select id="settings-provider">', body)
+        self.assertNotIn(b'id="settings-provider" type="text" readonly', body)
         status, body = request(self.base, "/favicon.svg")
         self.assertEqual(status, 200)
         self.assertIn(b"<svg", body)
@@ -974,6 +979,20 @@ class GuiServerTests(unittest.TestCase):
             self.assertFalse(flagged.state()["verbose"])
         finally:
             flagged.close()
+
+    def test_provider_details_can_be_read_without_switching(self):
+        result = get_json(self.base, "/api/provider?name=deepseek-flash_1")
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["provider"]["name"], "deepseek-flash_1")
+        self.assertEqual(result["provider"]["model"], "deepseek-flash")
+        self.assertIsInstance(result["provider"]["api_key_set"], bool)
+        self.assertNotIn("api_key", result["provider"])
+        self.assertEqual(self.hub.agent.provider.name, "home")
+
+        refused = get_json(self.base, "/api/provider?name=nowhere")
+        self.assertFalse(refused["ok"])
+        self.assertIn("unknown provider", refused["error"])
+        self.assertEqual(self.hub.agent.provider.name, "home")
 
     def test_an_unknown_provider_is_refused(self):
         status, body = request(self.base, "/api/provider", {"name": "nowhere"})
