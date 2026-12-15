@@ -12,6 +12,30 @@ from foo_ai.tools import DecisionStore
 _INTERRUPTED = "error: interrupted before the tool result was saved"
 
 
+class SessionSaveError(OSError):
+    """The new transcript was written but could not replace the previous one."""
+
+
+def _replace_transcript(temporary: Path, destination: Path) -> None:
+    # Windows readers can temporarily prevent renaming either file. Retry
+    # only the rename, keeping the result of the already executed tool.
+    delays = iter((0.025, 0.05, 0.1, 0.2, 0.4, 0.8))
+    while True:
+        try:
+            temporary.replace(destination)
+            return
+        except OSError as exc:
+            if getattr(exc, "winerror", None) not in (5, 32, 33):
+                raise
+            delay = next(delays, None)
+            if delay is None:
+                raise SessionSaveError(
+                    f"Cannot replace {destination}. Copy {temporary} before restarting "
+                    f"to preserve the latest turn. {exc}"
+                ) from exc
+            time.sleep(delay)
+
+
 def system_message(content: str | None = None) -> dict:
     return {"role": "system", "content": SYSTEM_PROMPT if content is None else content}
 
@@ -139,7 +163,7 @@ class Session:
             for message in self.messages:
                 handle.write(json.dumps(message, ensure_ascii=False))
                 handle.write("\n")
-        temporary.replace(self.path)
+        _replace_transcript(temporary, self.path)
 
     def add_user(self, text: str) -> None:
         self.messages.append({"role": "user", "content": text})

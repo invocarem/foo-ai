@@ -46,7 +46,7 @@ from foo_ai.context import Context, transcript_chars
 from foo_ai.mcp import McpPool, advertise_name, render_tool_result
 from foo_ai.notify import Notifier, NotifyError
 from foo_ai.prompt import SYSTEM_PROMPT
-from foo_ai.session import Session
+from foo_ai.session import Session, SessionSaveError
 from foo_ai.skill import RestrictedToolbox, command_allowed, load_skills, skills_banner, system_prompt
 from foo_ai.tools import TOOL_SCHEMAS, Toolbox, format_jobs, parse_arguments
 from foo_ai.usage import compact, format_usage_line, parse_usage
@@ -1966,6 +1966,40 @@ class SessionTests(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def test_save_retries_a_windows_reader_lock(self):
+        self.session.add_user("test")
+        self.session.save()
+        self.session.add_tool("call_0", "shell", "done")
+        denied = PermissionError("access denied")
+        denied.winerror = 5
+        replace = Path.replace
+        attempts = []
+
+        def locked_once(source, destination):
+            attempts.append(source)
+            if len(attempts) == 1:
+                raise denied
+            return replace(source, destination)
+
+        with mock.patch.object(Path, "replace", locked_once):
+            self.session.save()
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(json.loads(self.session.path.read_bytes().splitlines()[-1])["content"], "done")
+
+    def test_persistent_windows_lock_preserves_both_transcripts(self):
+        self.session.add_user("first")
+        self.session.save()
+        original = self.session.path.read_bytes()
+        self.session.add_user("second")
+        denied = PermissionError("sharing violation")
+        denied.winerror = 32
+        with mock.patch.object(Path, "replace", side_effect=denied), mock.patch("foo_ai.session.time.sleep"):
+            with self.assertRaisesRegex(SessionSaveError, "session.jsonl.tmp"):
+                self.session.save()
+        self.assertEqual(self.session.path.read_bytes(), original)
+        temporary = self.session.directory / "session.jsonl.tmp"
+        self.assertEqual(json.loads(temporary.read_bytes().splitlines()[-1])["content"], "second")
 
     def test_round_trip_repair_and_reset(self):
         self.assertIsNone(self.session.load())

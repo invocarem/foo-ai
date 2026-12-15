@@ -23,7 +23,7 @@ from foo_ai.config import (
 from foo_ai.lock import WorkspaceBusy, lock_workspace
 from foo_ai.mcp import McpPool
 from foo_ai.notify import Notifier
-from foo_ai.session import Session
+from foo_ai.session import Session, SessionSaveError
 from foo_ai.skill import load_skills, match_slash, skills_banner, system_prompt
 from foo_ai.tools import Toolbox, format_jobs, is_background_shell_result
 
@@ -209,6 +209,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     try:
         return _run(args, workspace)
+    except SessionSaveError as exc:
+        sys.stderr.write(f"{exc}\n")
+        return 1
     finally:
         lock.release()
 
