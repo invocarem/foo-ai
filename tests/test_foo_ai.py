@@ -2920,6 +2920,14 @@ class ClientTests(unittest.TestCase):
                         "item": {"type": "function_call", "name": "read_file", "arguments": ""},
                     }
                 ),
+                json.dumps(
+                    {
+                        "type": "response.completed",
+                        "response": {
+                            "output": [{"type": "function_call", "name": "read_file", "arguments": ""}]
+                        },
+                    }
+                ),
             )
             return 200, "text/event-stream", payload
 
@@ -2932,6 +2940,349 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(sink.names, ["read_file"])
         self.assertEqual(completion.tool_calls[0]["function"]["arguments"], "{\"path\": \"a\"}")
         self.assertEqual(completion.output[0]["call_id"], "call_0")
+
+    def test_responses_stream_does_not_announce_an_incomplete_call(self):
+        call = {
+            "type": "function_call",
+            "call_id": "call_0",
+            "name": "shell",
+            "arguments": "{\"command\": \"partial\"}",
+            "status": "incomplete",
+        }
+
+        def reply(body, requests):
+            return 200, "text/event-stream", sse(
+                json.dumps(
+                    {
+                        "type": "response.output_item.added",
+                        "output_index": 0,
+                        "item": {"type": "function_call", "call_id": "call_0", "name": "shell"},
+                    }
+                ),
+                json.dumps({"type": "response.output_item.done", "output_index": 0, "item": call}),
+                json.dumps({"type": "response.incomplete", "response": {"output": [call]}}),
+            )
+
+        server = HttpScript(reply)
+        port = server.start_and_port()
+        self.addCleanup(server.stop)
+        provider = Provider("openai", f"http://127.0.0.1:{port}/v1", "m", 1_000_000, "", {}, "responses")
+        sink = Sink()
+        completion = Client(provider).complete([{"role": "user", "content": "hi"}], None, sink)
+        self.assertEqual(completion.tool_calls, [])
+        self.assertEqual(completion.output, [call])
+        self.assertEqual(sink.names, [])
+
+    def test_responses_only_dispatches_finished_function_calls(self):
+        output = [
+            {
+                "type": "function_call",
+                "call_id": "call_incomplete",
+                "name": "shell",
+                "arguments": "{\"command\": \"partial\"}",
+                "status": "incomplete",
+            },
+            {
+                "type": "function_call",
+                "call_id": "call_running",
+                "name": "shell",
+                "arguments": "{\"command\": \"running\"}",
+                "status": "in_progress",
+            },
+            {
+                "type": "function_call",
+                "call_id": "call_done",
+                "name": "shell",
+                "arguments": "{\"command\": \"done\"}",
+                "status": "completed",
+            },
+            {
+                "type": "function_call",
+                "call_id": "call_compatible",
+                "name": "shell",
+                "arguments": "{\"command\": \"compatible\"}",
+            },
+        ]
+
+        def reply(body, requests):
+            return 200, "application/json", json.dumps({"output": output})
+
+        server = HttpScript(reply)
+        port = server.start_and_port()
+        self.addCleanup(server.stop)
+        provider = Provider("openai", f"http://127.0.0.1:{port}/v1", "m", 1_000_000, "", {}, "responses")
+        completion = Client(provider).complete([{"role": "user", "content": "hi"}], None, None)
+        self.assertEqual(
+            [call["id"] for call in completion.tool_calls],
+            ["call_done", "call_compatible"],
+        )
+        self.assertEqual(completion.output, output)
+
+    def test_responses_followup_omits_an_unfinished_function_call(self):
+        completed = {
+            "type": "function_call",
+            "call_id": "call_done",
+            "name": "read_file",
+            "arguments": "{\"path\": \"a\"}",
+            "status": "completed",
+        }
+        incomplete = {
+            "type": "function_call",
+            "call_id": "call_partial",
+            "name": "shell",
+            "arguments": "{\"command\": \"partial\"}",
+            "status": "incomplete",
+        }
+
+        def reply(body, requests):
+            if len(requests) == 1:
+                return 200, "application/json", json.dumps({"output": [completed, incomplete]})
+            self.assertEqual(
+                body["input"],
+                [
+                    {"role": "user", "content": "hi"},
+                    completed,
+                    {"type": "function_call_output", "call_id": "call_done", "output": "file data"},
+                ],
+            )
+            return 200, "application/json", json.dumps(
+                {
+                    "output": [
+                        {
+                            "type": "message",
+                            "role": "assistant",
+                            "content": [{"type": "output_text", "text": "Done."}],
+                        }
+                    ]
+                }
+            )
+
+        server = HttpScript(reply)
+        port = server.start_and_port()
+        self.addCleanup(server.stop)
+        provider = Provider("openai", f"http://127.0.0.1:{port}/v1", "m", 1_000_000, "", {}, "responses")
+        messages = [{"role": "user", "content": "hi"}]
+        first = Client(provider).complete(messages, None, None)
+        self.assertEqual([call["id"] for call in first.tool_calls], ["call_done"])
+        messages.extend(
+            [
+                {"role": "assistant", "tool_calls": first.tool_calls, "output": first.output},
+                {"role": "tool", "tool_call_id": "call_done", "content": "file data"},
+            ]
+        )
+        second = Client(provider).complete(messages, None, None)
+        self.assertEqual(second.content, "Done.")
+
+    def test_responses_resume_omits_an_orphaned_tool_result(self):
+        completed = {
+            "type": "function_call",
+            "call_id": "call_done",
+            "name": "read_file",
+            "arguments": "{\"path\": \"a\"}",
+            "status": "completed",
+        }
+        incomplete = {
+            "type": "function_call",
+            "call_id": "call_partial",
+            "name": "shell",
+            "arguments": "{\"command\": \"partial\"}",
+            "status": "incomplete",
+        }
+        transcript = [
+            {"role": "user", "content": "hi"},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "call_done",
+                        "type": "function",
+                        "function": {"name": "read_file", "arguments": "{\"path\": \"a\"}"},
+                    },
+                    {
+                        "id": "call_partial",
+                        "type": "function",
+                        "function": {"name": "shell", "arguments": "{\"command\": \"partial\"}"},
+                    },
+                ],
+                "output": [completed, incomplete],
+            },
+            {"role": "tool", "tool_call_id": "call_done", "name": "read_file", "content": "file data"},
+            {"role": "tool", "tool_call_id": "call_partial", "name": "shell", "content": "partial data"},
+        ]
+
+        def reply(body, requests):
+            self.assertEqual(
+                body["input"],
+                [
+                    {"role": "system", "content": SYSTEM_PROMPT},
+                    {"role": "user", "content": "hi"},
+                    completed,
+                    {"type": "function_call_output", "call_id": "call_done", "output": "file data"},
+                ],
+            )
+            return 200, "application/json", json.dumps(
+                {
+                    "output": [
+                        {
+                            "type": "message",
+                            "role": "assistant",
+                            "content": [{"type": "output_text", "text": "Done."}],
+                        }
+                    ]
+                }
+            )
+
+        server = HttpScript(reply)
+        port = server.start_and_port()
+        self.addCleanup(server.stop)
+        provider = Provider("openai", f"http://127.0.0.1:{port}/v1", "m", 1_000_000, "", {}, "responses")
+        with tempfile.TemporaryDirectory() as temporary:
+            workspace = Path(temporary)
+            session_dir = workspace / ".foo-ai"
+            session_dir.mkdir()
+            (session_dir / "session.jsonl").write_text(
+                "\n".join(json.dumps(message) for message in transcript) + "\n",
+                encoding="utf-8",
+            )
+            session = Session(workspace)
+            self.assertIsNotNone(session.load())
+            completion = Client(provider).complete(session.messages, None, None)
+        self.assertEqual(completion.content, "Done.")
+
+    def test_responses_resume_omits_a_result_for_a_reused_fallback_id(self):
+        first_call = {
+            "type": "function_call",
+            "call_id": "call_0",
+            "name": "read_file",
+            "arguments": "{\"path\": \"a\"}",
+            "status": "completed",
+        }
+        second_call = {
+            "type": "function_call",
+            "call_id": "call_0",
+            "name": "shell",
+            "arguments": "{\"command\": \"partial\"}",
+            "status": "incomplete",
+        }
+        transcript = [
+            {"role": "user", "content": "hi"},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "call_0",
+                        "type": "function",
+                        "function": {"name": "read_file", "arguments": "{\"path\": \"a\"}"},
+                    }
+                ],
+                "output": [first_call],
+            },
+            {"role": "tool", "tool_call_id": "call_0", "name": "read_file", "content": "file data"},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "call_0",
+                        "type": "function",
+                        "function": {"name": "shell", "arguments": "{\"command\": \"partial\"}"},
+                    }
+                ],
+                "output": [second_call],
+            },
+            {"role": "tool", "tool_call_id": "call_0", "name": "shell", "content": "partial data"},
+            {"role": "user", "content": "again"},
+        ]
+
+        def reply(body, requests):
+            self.assertEqual(
+                body["input"],
+                [
+                    {"role": "system", "content": SYSTEM_PROMPT},
+                    {"role": "user", "content": "hi"},
+                    first_call,
+                    {"type": "function_call_output", "call_id": "call_0", "output": "file data"},
+                    {"role": "user", "content": "again"},
+                ],
+            )
+            return 200, "application/json", json.dumps(
+                {
+                    "output": [
+                        {
+                            "type": "message",
+                            "role": "assistant",
+                            "content": [{"type": "output_text", "text": "Done."}],
+                        }
+                    ]
+                }
+            )
+
+        server = HttpScript(reply)
+        port = server.start_and_port()
+        self.addCleanup(server.stop)
+        provider = Provider("openai", f"http://127.0.0.1:{port}/v1", "m", 1_000_000, "", {}, "responses")
+        with tempfile.TemporaryDirectory() as temporary:
+            workspace = Path(temporary)
+            session_dir = workspace / ".foo-ai"
+            session_dir.mkdir()
+            (session_dir / "session.jsonl").write_text(
+                "\n".join(json.dumps(message) for message in transcript) + "\n",
+                encoding="utf-8",
+            )
+            session = Session(workspace)
+            self.assertIsNotNone(session.load())
+            completion = Client(provider).complete(session.messages, None, None)
+        self.assertEqual(completion.content, "Done.")
+
+    def test_responses_stream_requires_a_terminal_event(self):
+        for ending in ("", "data: [DONE]\n\n"):
+            with self.subTest(done=bool(ending)):
+                def reply(body, requests, ending=ending):
+                    event = json.dumps({"type": "response.output_text.delta", "delta": "Half"})
+                    return 200, "text/event-stream", f"data: {event}\n\n{ending}".encode("utf-8")
+
+                server = HttpScript(reply)
+                port = server.start_and_port()
+                self.addCleanup(server.stop)
+                provider = Provider(
+                    "openai", f"http://127.0.0.1:{port}/v1", "m", 1_000_000, "", {}, "responses"
+                )
+                sink = Sink()
+                with self.assertRaises(ChatError) as caught:
+                    Client(provider).complete([{"role": "user", "content": "hi"}], None, sink)
+                self.assertEqual(str(caught.exception), "server closed the stream without a completed response")
+                self.assertEqual(sink.contents, ["Half"])
+
+    def test_responses_refusals_are_returned_as_content(self):
+        refusal = "I cannot help with that."
+        output = [
+            {
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "refusal", "refusal": refusal}],
+            }
+        ]
+
+        def reply(body, requests):
+            if len(requests) == 1:
+                return 200, "text/event-stream", sse(
+                    json.dumps({"type": "response.refusal.delta", "delta": refusal}),
+                    json.dumps({"type": "response.completed", "response": {"output": output}}),
+                )
+            return 200, "application/json", json.dumps({"output": output})
+
+        server = HttpScript(reply)
+        port = server.start_and_port()
+        self.addCleanup(server.stop)
+        provider = Provider("openai", f"http://127.0.0.1:{port}/v1", "m", 1_000_000, "", {}, "responses")
+        sink = Sink()
+        streamed = Client(provider).complete([{"role": "user", "content": "hi"}], None, sink)
+        final = Client(provider).complete([{"role": "user", "content": "hi"}], None, sink)
+        self.assertEqual(streamed.content, refusal)
+        self.assertEqual(final.content, refusal)
+        self.assertEqual(sink.contents, [refusal, refusal])
 
     def test_responses_error_events(self):
         cases = [

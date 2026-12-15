@@ -109,7 +109,7 @@ The rules above are `api = "chat"`, the default. `home` and `deepseek-flash_1` s
 
 ## Responses API
 
-Use `api = "responses"` for `gpt-6.2-sol` or `gpt-6.2-astra`. Both require Responses for function calling and accept `low`, `medium`, `high`, `xhigh`, and `max`. Start with `medium`. Set `effort` under `[providers.openai.extra_body.reasoning]` in `foo-ai.toml`, as shown in [the example settings](../foo-ai.example.toml). The flat `reasoning_effort` setting under `[providers.openai.extra_body]` also works and takes precedence if both are set. The CLI's `--show-thinking` and the desktop's Thinking toggle control the display of reasoning summaries. The desktop page writes no `api` key and no `reasoning` table: a provider it saves keeps a `reasoning` table already in the file and leaves `api` as written, so both are set by hand. [OpenAI's GPT-6.2 guide](https://developers.openai.com/api/docs/guides/latest-model?model=gpt-6.2-astra)
+Use `api = "responses"` for `gpt-6.2-sol` or `gpt-6.2-astra`. Both require Responses for function calling and accept `low`, `medium`, `high`, `xhigh`, and `max`. Start with `medium`. Set `effort` under `[providers.openai.extra_body.reasoning]` in `foo-ai.toml`, as shown in [the example settings](../foo-ai.example.toml). The flat `reasoning_effort` setting under `[providers.openai.extra_body]` also works and takes precedence if both are set. The CLI's `--show-thinking` and the desktop's Thinking toggle control the display of reasoning summaries. The desktop page has no editable API-mode or reasoning-table field. Saving records the provider's effective `api` mode, including one inherited from the launch file, and keeps a `reasoning` table already in the settings file. [OpenAI's GPT-6.2 guide](https://developers.openai.com/api/docs/guides/latest-model?model=gpt-6.2-astra)
 
 The URL is `base_url` with one trailing slash removed. A `/chat/completions` suffix is removed. `/responses` is then appended unless the URL already ends with it.
 
@@ -125,34 +125,34 @@ Build the JSON object in this order. A later step overwrites an earlier key of t
 | Message | Item |
 | --- | --- |
 | `system`, `user`, or `developer` | `{role, content}`. Content that is not a string becomes `""`. |
-| assistant with a non-empty `output` list | Those items, in order. When `store` is `false`, omit any reasoning item without encrypted content. |
+| assistant with a non-empty `output` list | Those items, in order, except explicitly unfinished `function_call` items. When `store` is `false`, also omit any reasoning item without encrypted content. |
 | assistant without `output` | `{role: "assistant", content}` when content is a non-empty string, then one `function_call` per tool call: `call_id`, `name`, and string `arguments`. |
-| `tool` | `{type: "function_call_output", call_id, output}`. Output that is not a string becomes `""`. |
+| `tool` | `{type: "function_call_output", call_id, output}`. Output that is not a string becomes `""`. A result is omitted when its call was dropped from the same assistant turn. |
 
 The same SSE line rules apply. Branch on `type` inside the `data:` payload. Ignore any other type.
 
 | Type | Handling |
 | --- | --- |
 | `error`, `response.failed` | `ChatError` with the error message. A top-level `error` that is present does the same. |
-| `response.output_text.delta` | Append `delta` when it is a non-empty string, and stream it. |
+| `response.output_text.delta`, `response.refusal.delta` | Append `delta` when it is a non-empty string, and stream it as answer content. |
 | `response.reasoning_summary_text.delta` | Append `delta` when it is a non-empty string, and stream it as reasoning. |
 | `response.reasoning_text.delta` | Append `delta` only when no summary delta has been seen. |
-| `response.output_item.added` | When the item is a `function_call` with a name, tell the CLI to print `→` with that name. The call id and the `output_index` decide whether that call was already announced, so one call prints once. |
-| `response.output_item.done` | Keep the item by `output_index`. |
+| `response.output_item.added` | Do not announce it yet. A function call can still finish with an unfinished status. |
+| `response.output_item.done` | Keep the item by `output_index`. Finished function calls are announced after a terminal response event. |
 | `response.function_call_arguments.done` | Keep the event's string by `output_index`. It fills in a finished item whose `arguments` is not a non-empty string; a non-empty string on the item wins. |
 | `response.completed`, `response.incomplete` | Keep `response.output` and `response.usage`. An object `response.error` is a `ChatError`. `response.output` replaces the items kept from `output_item.done`. |
 
-A one-shot JSON body with an `output` array uses the same item rules and skips the delta rules. Text is the `text` of each `message` content part. Reasoning is the summary text, or the `reasoning_text` parts when there is no summary. Tool calls are the `function_call` items. A body whose `error` is present raises `ChatError` with that message. A body with no `output` array raises `ChatError` with `unexpected response: ` plus the first 500 characters.
+A one-shot JSON body with an `output` array uses the same item rules and skips the delta rules. Text is the `text` or `refusal` string of each `message` content part. Reasoning is the summary text, or the `reasoning_text` parts when there is no summary. A `function_call` is dispatchable when its status is absent or `completed`; another explicit status keeps it out of the execution queue. A body whose `error` is present raises `ChatError` with that message. A body with no `output` array raises `ChatError` with `unexpected response: ` plus the first 500 characters.
 
-When the stream produced no content, no reasoning, and no output items, but it did produce raw lines and none of those lines started with `data:`, join the raw lines and parse them as one Responses JSON body. If that parse fails, raise `ChatError` with `server closed the stream without a completed response`.
+When the stream produced no content, no reasoning, and no output items, but it did produce raw lines and none of those lines started with `data:`, join the raw lines and parse them as one Responses JSON body. If that parse fails, raise `ChatError` with `server closed the stream without a completed response`. An SSE stream must otherwise contain a valid `response.completed` or `response.incomplete` event. EOF or `[DONE]` without one raises the same error.
 
-Finished tool calls use `call_id`, or `call_{position}` when `call_id` is missing or empty, and that id is written onto the item as well, so the replayed `function_call` and its result name the same call. `arguments` is a string. The session stores the output array on the assistant message as `output` when it is non-empty. The next request sends those items back, including the encrypted reasoning item that `store: false` requires. `content` and `reasoning_content` are still stored, as on a chat turn. The closing round after the step budget stores no tool calls, so it stores no `output` either: a `function_call` item without its result is rejected on the next request.
+Finished tool calls use `call_id`, or `call_{position}` when `call_id` is missing or empty, and that id is written onto the item as well, so the replayed `function_call` and its result name the same call. `arguments` is a string. The session stores the output array on the assistant message as `output` when it is non-empty. The next request sends those items back, including the encrypted reasoning item that `store: false` requires, but drops explicitly unfinished function calls so none is replayed without a result, and drops a tool result whose call was dropped from that turn. `content` and `reasoning_content` are still stored, as on a chat turn. The closing round after the step budget stores no tool calls, so it stores no `output` either: a `function_call` item without its result is rejected on the next request.
 
 ## Response
 
 Prefer a server-sent event stream. If the content type contains `application/json` and does not contain `text/event-stream`, read one JSON body instead and skip the SSE rules.
 
-SSE lines are UTF-8, with invalid bytes replaced. Strip each line. Ignore an empty line and a line that starts with `:`. A line that starts with `data:` continues after that prefix, stripped once. `data: [DONE]` ends the stream. Any other `data:` payload that is not JSON raises `ChatError` with `invalid stream event: {the first 300 characters of the payload}`.
+SSE lines are UTF-8, with invalid bytes replaced. Strip each line. Ignore an empty line and a line that starts with `:`. A line that starts with `data:` continues after that prefix, stripped once. `data: [DONE]` stops the reader but is not a terminal response event by itself. Any other `data:` payload that is not JSON raises `ChatError` with `invalid stream event: {the first 300 characters of the payload}`.
 
 An event whose `error` is an object raises `ChatError` with that object's `message`, or with the object's text when `message` is absent. An `error` that is not an object raises `ChatError` with its text.
 

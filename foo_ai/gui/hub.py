@@ -1190,6 +1190,7 @@ class Hub:
                     model=model,
                     context_window=window,
                     api_key=key,
+                    api=current.provider.api,
                     extra_body=body,
                     replace_extra_body=reasoning is not None,
                 )

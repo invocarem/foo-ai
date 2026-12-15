@@ -362,10 +362,15 @@ def _responses_payload(provider: Provider, messages: list[dict], tools: list[dic
 
 def _responses_input(messages: list[dict], *, store: bool) -> list[dict]:
     items: list[dict] = []
+    call_ids: set[str] = set()
     for message in messages:
         if not isinstance(message, dict):
             continue
         role = message.get("role")
+        if role != "tool":
+            # Tool results belong to the assistant turn that produced their
+            # calls. Do not let an earlier turn's call ID admit a later orphan.
+            call_ids.clear()
         if role in {"system", "user", "developer"}:
             content = message.get("content")
             items.append({"role": role, "content": content if isinstance(content, str) else ""})
@@ -376,6 +381,8 @@ def _responses_input(messages: list[dict], *, store: bool) -> list[dict]:
                 for item in output:
                     if not isinstance(item, dict):
                         continue
+                    if item.get("type") == "function_call" and not _finished_function_call(item):
+                        continue
                     if (
                         store is False
                         and item.get("type") == "reasoning"
@@ -383,6 +390,9 @@ def _responses_input(messages: list[dict], *, store: bool) -> list[dict]:
                     ):
                         continue
                     items.append(item)
+                    if item.get("type") == "function_call":
+                        call_id = item.get("call_id")
+                        call_ids.add(call_id if isinstance(call_id, str) else "")
                 continue
             content = message.get("content")
             if isinstance(content, str) and content:
@@ -394,22 +404,29 @@ def _responses_input(messages: list[dict], *, store: bool) -> list[dict]:
                 name = function.get("name")
                 arguments = function.get("arguments")
                 call_id = call.get("id")
+                call_id = call_id if isinstance(call_id, str) else ""
                 items.append(
                     {
                         "type": "function_call",
-                        "call_id": call_id if isinstance(call_id, str) else "",
+                        "call_id": call_id,
                         "name": name if isinstance(name, str) else "",
                         "arguments": arguments if isinstance(arguments, str) else "",
                     }
                 )
+                call_ids.add(call_id)
             continue
         if role == "tool":
             call_id = message.get("tool_call_id")
+            call_id = call_id if isinstance(call_id, str) else ""
+            if call_id not in call_ids:
+                # The matching call was filtered out, so replaying its result
+                # would send an orphaned function_call_output.
+                continue
             content = message.get("content")
             items.append(
                 {
                     "type": "function_call_output",
-                    "call_id": call_id if isinstance(call_id, str) else "",
+                    "call_id": call_id,
                     "output": content if isinstance(content, str) else "",
                 }
             )
@@ -480,8 +497,12 @@ def _message_text(output: list) -> str:
         if not isinstance(content, list):
             continue
         for part in content:
-            if isinstance(part, dict) and isinstance(part.get("text"), str):
+            if not isinstance(part, dict):
+                continue
+            if isinstance(part.get("text"), str):
                 parts.append(part["text"])
+            elif isinstance(part.get("refusal"), str):
+                parts.append(part["refusal"])
     return "".join(parts)
 
 
@@ -508,10 +529,17 @@ def _reasoning_text(output: list) -> str:
     return "".join(summaries or raw)
 
 
+def _finished_function_call(item: object) -> bool:
+    if not isinstance(item, dict) or item.get("type") != "function_call":
+        return False
+    status = item.get("status")
+    return status is None or status == "completed"
+
+
 def _calls_from_output(output: list) -> list[dict]:
     calls: list[dict] = []
     for item in output:
-        if not isinstance(item, dict) or item.get("type") != "function_call":
+        if not _finished_function_call(item):
             continue
         name = item.get("name")
         arguments = item.get("arguments")
@@ -559,10 +587,10 @@ def _read_responses_sse(response, sink) -> Completion:
     done_items: dict[int, dict] = {}
     call_arguments: dict[int, str] = {}
     final_output: list | None = None
-    announced: set = set()
     usage = None
     raw_lines: list[str] = []
     saw_data = False
+    saw_terminal = False
 
     while True:
         raw = response.readline()
@@ -593,7 +621,7 @@ def _read_responses_sse(response, sink) -> Completion:
             if error is None:
                 error = event.get("message", event)
             raise ChatError(_error_text(error))
-        if kind == "response.output_text.delta":
+        if kind in {"response.output_text.delta", "response.refusal.delta"}:
             piece = event.get("delta")
             if isinstance(piece, str) and piece:
                 content.append(piece)
@@ -616,7 +644,9 @@ def _read_responses_sse(response, sink) -> Completion:
                     sink.reasoning(piece)
             continue
         if kind == "response.output_item.added":
-            _announce_call(event.get("item"), event.get("output_index"), announced, sink)
+            # Wait for the finished item before presenting a tool call. An
+            # added call can still finish as incomplete and must not look as
+            # though it was dispatched.
             continue
         if kind == "response.output_item.done":
             item = event.get("item")
@@ -634,6 +664,7 @@ def _read_responses_sse(response, sink) -> Completion:
             body = event.get("response")
             if not isinstance(body, dict):
                 continue
+            saw_terminal = True
             if body.get("error"):
                 raise ChatError(_error_text(body["error"]))
             if isinstance(body.get("usage"), dict):
@@ -652,6 +683,9 @@ def _read_responses_sse(response, sink) -> Completion:
         _replay(completion, sink)
         return completion
 
+    if not saw_terminal:
+        raise ChatError("server closed the stream without a completed response")
+
     if isinstance(final_output, list):
         items = final_output
         indices = list(range(len(items)))
@@ -667,42 +701,10 @@ def _read_responses_sse(response, sink) -> Completion:
             sink.content(completion.content)
         if not streamed_reasoning and completion.reasoning_content:
             sink.reasoning(completion.reasoning_content)
-        for index, item in zip(indices, items):
-            if not isinstance(item, dict) or item.get("type") != "function_call":
+        for item in items:
+            if not _finished_function_call(item):
                 continue
             name = item.get("name")
-            if not isinstance(name, str) or not name:
-                continue
-            if _announce_keys(item, index) & announced:
-                continue
-            sink.tool_name(name)
+            if isinstance(name, str) and name:
+                sink.tool_name(name)
     return completion
-
-
-def _announce_call(item: object, index: object, announced: set, sink) -> None:
-    if not isinstance(item, dict) or item.get("type") != "function_call":
-        return
-    name = item.get("name")
-    if not isinstance(name, str) or not name:
-        return
-    keys = _announce_keys(item, index)
-    if keys & announced:
-        return
-    announced |= keys
-    if sink is not None:
-        sink.tool_name(name)
-
-
-def _announce_keys(item: dict, index: object) -> set:
-    """What one tool call answers to, so its arrow is printed once.
-
-    The call is known by its call id when the server sent one, and by its
-    position in the output either way. An added event that carries no call id
-    still matches the finished item at the same position.
-    """
-    keys: set = set()
-    call_id = item.get("call_id")
-    if isinstance(call_id, str) and call_id:
-        keys.add(call_id)
-    keys.add(index if isinstance(index, int) and not isinstance(index, bool) else 0)
-    return keys

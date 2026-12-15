@@ -1245,6 +1245,34 @@ class GuiServerTests(unittest.TestCase):
         # The request still sends the temperature the launch file set.
         self.assertEqual(self.hub.agent.provider.extra_body["temperature"], 0.2)
 
+    def test_a_launch_file_api_mode_survives_a_provider_save(self):
+        (self.workspace / "foo-ai.toml").write_text(
+            "[providers.home]\napi = \"responses\"\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        result = self.hub.save_provider(
+            "home",
+            base_url="https://api.openai.com/v1",
+            model="gpt-6.2-sol",
+            context_window=1_050_000,
+        )
+        self.assertTrue(result["ok"], result)
+        saved = tomllib.loads(self.settings.read_text(encoding="utf-8"))
+        self.assertEqual(saved["providers"]["home"]["api"], "responses")
+
+        (self.workspace / "foo-ai.toml").unlink()
+        other = Hub(
+            another_workspace(self.tmp.name),
+            client_factory=lambda provider: self.client,
+            user_config=self.settings,
+        )
+        other.start()
+        try:
+            self.assertEqual(other.agent.provider.api, "responses")
+        finally:
+            other.close()
+
     def test_a_block_key_the_sheet_does_not_show_passes_through(self):
         self.settings.parent.mkdir(parents=True)
         self.settings.write_text(

@@ -611,13 +611,15 @@ def write_provider_settings(
     model: str,
     context_window: int,
     api_key: str | None = None,
+    api: str | None = None,
     extra_body: dict | None = None,
     replace_extra_body: bool = False,
 ) -> None:
     """Write one provider into the settings file, keeping its other tables.
 
     ``api_key=None`` keeps the key already in the file, and ``""`` clears it.
-    The name becomes ``default_provider`` so the page reopens on it.
+    ``api=None`` likewise keeps the API mode already in the file. The name
+    becomes ``default_provider`` so the page reopens on it.
 
     ``extra_body`` is the whole body the page edited, written over the table's
     own when ``replace_extra_body`` is set. Otherwise it is written only when
@@ -642,6 +644,10 @@ def write_provider_settings(
     table["context_window"] = context_window
     if api_key is not None:
         table["api_key"] = api_key
+    if api is not None:
+        if api not in {"chat", "responses"}:
+            raise ConfigError('api must be "chat" or "responses"')
+        table["api"] = api
     if replace_extra_body:
         table["extra_body"] = copy.deepcopy(extra_body) if extra_body else {}
     elif "extra_body" not in table and extra_body:
