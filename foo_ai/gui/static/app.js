@@ -82,6 +82,7 @@ let pollBusy = false;
 let pollAgain = false;
 let toastTimer = null;
 let settingsProviderState = null;
+const providerDrafts = new Map();
 let settingsProviderRequest = 0;
 let settingsProviderLoading = false;
 
@@ -1212,7 +1213,7 @@ function fillProviderOptions(select, selected) {
 function applyState(data) {
   state.workspace = data.workspace || '';
   state.providers = data.providers || [];
-  state.provider = data.provider || null;
+  state.provider = data.configured_provider || data.provider || null;
   state.providerName = data.provider ? data.provider.name : '';
   state.settingsFile = data.settings_file || '';
   state.maxSteps = data.max_steps;
@@ -1469,7 +1470,31 @@ async function loadSettingsProvider(name) {
     if (!result.ok || !result.provider) {
       throw new Error(result.error || 'the provider was refused');
     }
+    // The selector already names the destination, but the fields still
+    // belong to the previous provider. Keep raw input, including blank fields.
+    if (previous && providerFieldsChanged(previous)) {
+      providerDrafts.set(previous.name, {
+        url: settingsBaseUrl.value,
+        model: settingsModel.value,
+        window: settingsWindow.value,
+        key: settingsKey.value,
+        clear: settingsKeyClear.checked,
+        effort: settingsEffort.value,
+        thinking: settingsThinkingParam.checked,
+      });
+    }
     fillProviderFields(result.provider);
+    const draft = providerDrafts.get(name);
+    if (draft) {
+      settingsBaseUrl.value = draft.url;
+      settingsModel.value = draft.model;
+      settingsWindow.value = draft.window;
+      settingsKey.value = draft.key;
+      settingsKeyClear.checked = draft.clear;
+      settingsEffort.value = draft.effort;
+      settingsThinkingParam.checked = draft.thinking;
+      providerDrafts.delete(name);
+    }
   } catch (error) {
     if (request !== settingsProviderRequest || settingsProvider.value !== name) return;
     settingsProvider.value = previous ? previous.name : '';
@@ -1483,6 +1508,8 @@ async function loadSettingsProvider(name) {
 }
 
 function hideSettings() {
+  providerDrafts.clear();
+  settingsKey.value = '';
   settingsLayer.hidden = true;
 }
 
@@ -1515,6 +1542,10 @@ function providerChanged() {
   if (!provider) return false;
   if (provider.name !== state.providerName) return true;
   if (settingsProvider.value !== provider.name) return true;
+  return providerFieldsChanged(provider);
+}
+
+function providerFieldsChanged(provider) {
   if (settingsBaseUrl.value.trim() !== (provider.base_url || '')) return true;
   if (settingsModel.value.trim() !== (provider.model || '')) return true;
   if (settingsWindow.value.trim() !== String(provider.context_window)) return true;

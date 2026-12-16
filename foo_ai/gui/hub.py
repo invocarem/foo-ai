@@ -524,6 +524,7 @@ class Hub:
     def state(self) -> dict:
         with self._lock:
             provider = self.config.provider if self.config is not None else None
+            configured = self.config.configured_provider if self.config is not None else None
             session = self.session
             messages = 0 if session is None else max(0, len(session.messages) - 1)
             agent = self.agent
@@ -531,6 +532,7 @@ class Hub:
             return {
                 "workspace": str(self.workspace),
                 "provider": None if provider is None else provider_view(provider),
+                "configured_provider": provider_view(configured) if configured else None,
                 "providers": list(self.providers),
                 "settings_file": None if self.user_config is None else str(self.user_config),
                 "max_steps": None if self.agent is None else self.agent.max_steps,
@@ -574,7 +576,7 @@ class Hub:
                 config = load_config(name, workspace=self.workspace, user_config=self.user_config)
             except ConfigError as exc:
                 return {"ok": False, "error": str(exc)}
-            return {"ok": True, "provider": provider_view(config.provider)}
+            return {"ok": True, "provider": provider_view(config.configured_provider or config.provider)}
 
     def history(self) -> list[dict]:
         """The resumed transcript, as the cards the page draws on load."""

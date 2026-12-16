@@ -127,7 +127,10 @@ into the activity log, and posts `/api/shell/stop` for a stop.
 
 Settings has a provider selector. Choosing a name reads that provider's base
 URL, model, context window, API-key state, and local reasoning fields into the
-sheet without changing the provider the session is using. `Save provider`
+sheet without changing the provider the session is using. The fields show
+configured values before `FOO_AI_BASE_URL`, `FOO_AI_MODEL`, and `FOO_AI_API_KEY`
+override requests. Switching back restores edits while the sheet is open.
+Closing discards drafts for all other providers. `Save provider`
 writes the selected provider to the settings file named in the section,
 switches to it, and closes the sheet; `Enter` in one of its fields does the same.
 `Save & close`, the close button, the scrim, and `Esc` write a block that

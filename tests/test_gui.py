@@ -994,6 +994,23 @@ class GuiServerTests(unittest.TestCase):
         self.assertIn("unknown provider", refused["error"])
         self.assertEqual(self.hub.agent.provider.name, "home")
 
+    def test_provider_settings_exclude_runtime_overrides(self):
+        route = "/api/provider?name=deepseek-flash_1"
+        expected = get_json(self.base, route)["provider"]
+        with mock.patch.dict(os.environ, FOO_AI_BASE_URL="https://runtime.invalid/v1",
+                             FOO_AI_MODEL="runtime-only", FOO_AI_API_KEY="runtime-secret"):
+            fields = get_json(self.base, route)["provider"]
+            self.assertEqual(fields, expected)
+            _, body = request(self.base, "/api/provider/save", fields)
+            self.assertTrue(json.loads(body)["ok"], body)
+            state = get_json(self.base, "/api/state")
+            self.assertEqual(state["configured_provider"], expected)
+            self.assertEqual(state["provider"]["model"], "runtime-only")
+            self.assertEqual(state["provider"]["base_url"], "https://runtime.invalid/v1")
+            self.assertNotIn("runtime-secret", json.dumps(state))
+            self.assertNotIn("runtime", self.settings.read_text(encoding="utf-8"))
+        self.assertEqual(get_json(self.base, route)["provider"], expected)
+
     def test_an_unknown_provider_is_refused(self):
         status, body = request(self.base, "/api/provider", {"name": "nowhere"})
         self.assertFalse(json.loads(body)["ok"])

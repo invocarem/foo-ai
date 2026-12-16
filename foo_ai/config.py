@@ -44,6 +44,8 @@ class Config:
     provider: Provider
     mcp_servers: list[McpSpec] = field(default_factory=list)
     max_steps: int = 200
+    # Preserve file values for Settings before applying runtime overrides.
+    configured_provider: Provider | None = field(default=None, repr=False, compare=False)
 
 
 _HOME_URL = "http://127.0.0.1:8100/v1"
@@ -471,6 +473,7 @@ def load_config(
         known = ", ".join(sorted(catalog))
         raise ConfigError(f"unknown provider {selected!r}; known providers: {known}")
 
+    configured = copy.deepcopy(provider)
     base_url = os.environ.get("FOO_AI_BASE_URL", "")
     if isinstance(base_url, str) and base_url.strip():
         provider.base_url = base_url
@@ -479,7 +482,7 @@ def load_config(
         provider.model = model
     if "FOO_AI_API_KEY" in os.environ:
         provider.api_key = os.environ["FOO_AI_API_KEY"]
-    return Config(provider=provider, mcp_servers=parsed, max_steps=max_steps)
+    return Config(provider=provider, mcp_servers=parsed, max_steps=max_steps, configured_provider=configured)
 
 
 def completions_url(base_url: str) -> str:
