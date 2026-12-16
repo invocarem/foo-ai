@@ -295,6 +295,23 @@ TOOL_SCHEMAS = [
 ]
 
 
+def shell_stop_id(args: dict) -> tuple[str | None, bool]:
+    """Return ``(id, invalid)`` for a shell call.
+
+    A missing ``id``, JSON ``null``, or a blank string is ``(None, False)``:
+    the call is not a stop. A non-blank string is that id, stripped. Any other
+    present value is ``(None, True)``.
+    """
+    if "id" not in args:
+        return None, False
+    ident = args.get("id")
+    if ident is None or (isinstance(ident, str) and ident.strip() == ""):
+        return None, False
+    if not isinstance(ident, str):
+        return None, True
+    return ident.strip(), False
+
+
 def parse_arguments(raw: object, *, mcp: bool = False) -> dict | str:
     if isinstance(raw, dict):
         return raw
@@ -934,10 +951,10 @@ class Toolbox:
         args = parse_arguments(raw)
         if isinstance(args, str):
             return args
-        if "id" in args:
-            ident = args.get("id")
-            if not isinstance(ident, str) or ident.strip() == "":
-                return "error: id is required"
+        ident, invalid = shell_stop_id(args)
+        if invalid:
+            return "error: id is required"
+        if ident is not None:
             return self.stop_background(ident)
         command = args.get("command")
         if not isinstance(command, str) or command.strip() == "":

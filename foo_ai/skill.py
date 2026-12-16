@@ -151,12 +151,13 @@ class RestrictedToolbox:
         return cap_result(result)
 
     def _shell(self, raw: object) -> str:
-        from foo_ai.tools import parse_arguments
+        from foo_ai.tools import parse_arguments, shell_stop_id
 
         args = parse_arguments(raw)
         if isinstance(args, str):
             return args
-        if "id" in args:
+        ident, invalid = shell_stop_id(args)
+        if invalid or ident is not None:
             return "error: id is not allowed for this skill"
         background = args.get("background", False)
         if background is True:

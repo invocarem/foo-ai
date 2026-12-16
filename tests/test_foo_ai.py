@@ -1600,6 +1600,26 @@ class ToolTests(unittest.TestCase):
         self.assertEqual(denied.run("shell", {"command": "echo hi"}), "error: command not approved")
         self.assertEqual(self.box.run("shell", {"command": "  "}), "error: command is required")
 
+    def test_shell_runs_when_id_is_null_or_blank(self):
+        script = self.workspace / "say.py"
+        script.write_text("print(123)\n", encoding="utf-8", newline="\n")
+        command = f"\"{sys.executable}\" \"{script}\""
+        calls = (
+            {"command": command, "background": False, "id": None},
+            {"command": command, "id": ""},
+            {"command": command, "id": "  "},
+            json.dumps({"command": command, "background": False, "id": None}),
+        )
+        for raw in calls:
+            result = self.box.run("shell", raw)
+            self.assertIn("123", result)
+            self.assertTrue(result.endswith("\n[exit 0]"))
+        self.assertEqual(self.box.run("shell", {"id": None}), "error: command is required")
+        self.assertEqual(
+            self.box.run("shell", {"id": 1, "command": command}),
+            "error: id is required",
+        )
+
     def test_a_foreground_command_cannot_read_the_prompt(self):
         """The command's standard input is empty, and it has no terminal to open."""
         result = self.box.run(
@@ -1716,7 +1736,8 @@ class ToolTests(unittest.TestCase):
         self.assertEqual(self.box.run("shell", {"id": "bg-1"}), "cleared bg-1")
         self.assertEqual(self.box.jobs_state(), [])
         self.assertEqual(self.box.run("shell", {}), "error: command is required")
-        self.assertEqual(self.box.run("shell", {"id": "  "}), "error: id is required")
+        self.assertEqual(self.box.run("shell", {"id": "  "}), "error: command is required")
+        self.assertEqual(self.box.run("shell", {"id": 1, "command": command}), "error: id is required")
         self.assertEqual(
             self.box.run("shell", {"command": "x", "background": "yes"}),
             "error: background must be a boolean",
@@ -4686,6 +4707,12 @@ class SkillTests(unittest.TestCase):
             box.run("shell", {"id": "bg-1", "command": command, "background": True}),
             "error: id is not allowed for this skill",
         )
+        self.assertEqual(
+            box.run("shell", {"id": 1, "command": command}),
+            "error: id is not allowed for this skill",
+        )
+        self.assertIn("123", box.run("shell", {"command": command, "id": None}))
+        self.assertIn("123", box.run("shell", json.dumps({"command": command, "id": ""})))
         self.assertEqual(
             box.run("shell", {"command": command, "background": "yes"}),
             "error: background must be a boolean",

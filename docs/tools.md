@@ -290,7 +290,7 @@ edited a.txt
 
 ## shell
 
-A call with a non-blank `id` stops that background command and ignores `command` and `background`; neither is validated. A present `id` that is blank or not a string returns `error: id is required` and does not run a command. Strip `id` before the lookup. Without `id`, `command` must be a non-blank string, or the result is `error: command is required`; then `background` defaults to false, and a present value that is not a boolean returns `error: background must be a boolean`.
+A call with a non-blank `id` stops that background command and ignores `command` and `background`; neither is validated. Strip `id` before the lookup. A missing `id`, JSON `null`, or a blank string is not a stop, so the call runs `command`. A present `id` that is not a string and not null returns `error: id is required` and does not run a command. Without a stop id, `command` must be a non-blank string, or the result is `error: command is required`; then `background` defaults to false, and a present value that is not a boolean returns `error: background must be a boolean`.
 
 Leave `background` unset when the command should finish and its output and exit status matter, including a test run. Set `background` to true for a process that should keep running, such as a development server.
 
@@ -340,7 +340,7 @@ The id is the single argument after the command. `/stop bg-1 extra` looks up `bg
 
 `/reset` does not stop a background command. The list is not written to the session file. A new Foo AI process starts with an empty list, and a conversation after `/reset` is not told what is still running. Switching workspace stops every background command, then loads the other folder. A graceful exit stops them too; a crash or forced kill can leave them running. Interrupting a request, with Ctrl-C at the CLI or the request Stop on the page, does not stop them. The background list's Stop does.
 
-A skill shell rejects `background: true` with `error: background is not allowed for this skill` and rejects `id` with `error: id is not allowed for this skill`. The `id` check comes first: when both are set, the `id` error is the one returned. Neither call starts or stops a process. See [Skills](skills.md).
+A skill shell rejects `background: true` with `error: background is not allowed for this skill` and rejects a non-blank `id`, or an `id` that is not a string and not null, with `error: id is not allowed for this skill`. A missing, null, or blank `id` is ignored. The `id` check comes first: when a real `id` and `background` are both set, the `id` error is the one returned. Neither call starts or stops a process. See [Skills](skills.md).
 
 ## todo_write
 
