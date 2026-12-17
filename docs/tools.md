@@ -1,6 +1,6 @@
 # Tools
 
-The model sees nine built-in tools: `read_file`, `list_dir`, `glob`, `grep`, `write_file`, `edit_file`, `shell`, `todo_write`, and `ask`. When at least one skill is loaded, `run_skill` follows those nine. Its schema and result text are in [Skills](skills.md). MCP servers add more after that; see [MCP](mcp.md). Send them as an OpenAI tool list. `list_dir` and `shell` have no `required` array. The other seven built-in tools do. A skill subagent still sees only the workspace tools named in its file, which are chosen from the first seven. See [Skills](skills.md).
+The nine default tools are `read_file`, `list_dir`, `glob`, `grep`, `write_file`, `edit_file`, `shell`, `todo_write`, and `ask`. Vision-enabled providers also get `view_image`. The optional [run_skill](skills.md) and [MCP tools](mcp.md) follow the built-ins. All built-ins except `list_dir` and `shell` have required arguments.
 
 ```json
 [
@@ -193,7 +193,15 @@ Strip the path. An empty path is `.`. Join it onto the resolved workspace and re
 
 `read_file` and `edit_file` require the resolved path to be a file. `list_dir` and `glob` require a directory. `grep` accepts either.
 
+## view_image
+
+With [vision enabled](provider.md#vision), ask the agent to inspect a file in the workspace. For example, “Use view_image on screenshots/login.png and explain why the button is clipped.”
+
+The only required argument is `path`, as in `{"path":"screenshots/login.png"}`. The tool follows the same workspace boundaries as `read_file`. It checks the file header and dimensions for PNG, JPEG, GIF and WebP, with limits of 3 MiB and 40 million pixels per image. The provider decodes the pixels. The tool returns the image separately from its text label, which includes the format, dimensions and path.
+
 ## read_file
+
+For a recognized image, `read_file` returns guidance instead of decoding binary data as text.
 
 Read UTF-8 and replace invalid bytes. `offset` defaults to 1. A missing, blank, or zero offset is 1. Values below 1 become 1. `limit` defaults to 400. A missing or zero limit is 400. Clamp the limit to the range 1 through 2,000.
 

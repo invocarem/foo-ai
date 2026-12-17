@@ -8,6 +8,8 @@ The character size of a transcript is the sum, over its messages, of the charact
 
 ## Token estimate
 
+Each in-memory image adds 4,096 character equivalents (initially about 1,024 tokens). Summaries use the text labels and omit image bytes.
+
 Uncalibrated, one token is four characters:
 
 ```text

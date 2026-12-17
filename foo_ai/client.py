@@ -301,7 +301,7 @@ def _error_text(error: object) -> str:
 def _chat_payload(provider: Provider, messages: list[dict], tools: list[dict] | None) -> dict:
     payload: dict = {
         "model": provider.model,
-        "messages": _chat_messages(messages),
+        "messages": _chat_messages(messages, vision=provider.vision),
         "stream": True,
     }
     if tools is not None:
@@ -313,16 +313,49 @@ def _chat_payload(provider: Provider, messages: list[dict], tools: list[dict] | 
     return payload
 
 
-def _chat_messages(messages: list[dict]) -> list[dict]:
-    """Chat Completions messages. Drop ``output``, which only the Responses API sends back."""
-    if not any(isinstance(message, dict) and "output" in message for message in messages):
-        return messages
-    cleaned: list[dict] = []
-    for message in messages:
-        if isinstance(message, dict) and "output" in message:
-            cleaned.append({key: value for key, value in message.items() if key != "output"})
+def _image_content(text: str, images: list[str], *, responses: bool) -> list[dict]:
+    parts = [{"type": "input_text" if responses else "text", "text": text}] if text else []
+    for url in images:
+        if responses:
+            parts.append({"type": "input_image", "image_url": url})
         else:
+            parts.append({"type": "image_url", "image_url": {"url": url}})
+    return parts
+
+
+def _flush_images(items: list[dict], pending: list[str], *, responses: bool) -> None:
+    # Keep all results contiguous with the assistant's parallel calls.
+    if pending:
+        content = _image_content("Images from the preceding tool results:", pending, responses=responses)
+        items.append({"role": "user", "content": content})
+        pending.clear()
+
+
+def _chat_messages(messages: list[dict], *, vision: bool = False) -> list[dict]:
+    """Chat Completions messages. Drop ``output``, which only the Responses API sends back.
+
+    Images ride in ``images`` on user and tool messages. A vision provider reads
+    them as parts; a run of tool results is followed by one user message holding
+    the images, because tool messages themselves carry text only.
+    """
+    cleaned: list[dict] = []
+    pending: list[str] = []
+    for message in messages:
+        if not isinstance(message, dict):
             cleaned.append(message)
+            continue
+        item = message.copy()
+        item.pop("output", None)
+        images = item.pop("images", [])
+        if item.get("role") == "tool":
+            if vision:
+                pending.extend(images)
+        else:
+            _flush_images(cleaned, pending, responses=False)
+            if vision and images and item.get("role") == "user":
+                item["content"] = _image_content(item.get("content", ""), images, responses=False)
+        cleaned.append(item)
+    _flush_images(cleaned, pending, responses=False)
     return cleaned
 
 
@@ -340,7 +373,7 @@ def _responses_payload(provider: Provider, messages: list[dict], tools: list[dic
         reasoning["effort"] = effort.strip()
     payload: dict = {
         "model": provider.model,
-        "input": _responses_input(messages, store=extra.get("store", False)),
+        "input": _responses_input(messages, store=extra.get("store", False), vision=provider.vision),
         "stream": True,
         "store": False,
     }
@@ -360,20 +393,25 @@ def _responses_payload(provider: Provider, messages: list[dict], tools: list[dic
     return payload
 
 
-def _responses_input(messages: list[dict], *, store: bool) -> list[dict]:
+def _responses_input(messages: list[dict], *, store: bool, vision: bool = False) -> list[dict]:
     items: list[dict] = []
+    pending: list[str] = []
     call_ids: set[str] = set()
     for message in messages:
         if not isinstance(message, dict):
             continue
         role = message.get("role")
         if role != "tool":
+            _flush_images(items, pending, responses=True)
             # Tool results belong to the assistant turn that produced their
             # calls. Do not let an earlier turn's call ID admit a later orphan.
             call_ids.clear()
         if role in {"system", "user", "developer"}:
             content = message.get("content")
-            items.append({"role": role, "content": content if isinstance(content, str) else ""})
+            content = content if isinstance(content, str) else ""
+            if vision and role == "user" and message.get("images"):
+                content = _image_content(content, message["images"], responses=True)
+            items.append({"role": role, "content": content})
             continue
         if role == "assistant":
             output = message.get("output")
@@ -430,6 +468,9 @@ def _responses_input(messages: list[dict], *, store: bool) -> list[dict]:
                     "output": content if isinstance(content, str) else "",
                 }
             )
+            if vision:
+                pending.extend(message.get("images", []))
+    _flush_images(items, pending, responses=True)
     return items
 
 

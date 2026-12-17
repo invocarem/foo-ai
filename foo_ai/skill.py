@@ -8,11 +8,12 @@ from pathlib import Path
 
 from foo_ai.prompt import SYSTEM_PROMPT
 from foo_ai.session import Session
+from foo_ai.vision import ToolResult
 
 _NAME = re.compile(r"^[a-z][a-z0-9]*(-[a-z0-9]+)*$")
 _KEY = re.compile(r"^[a-z][a-z0-9-]*$")
 _RESERVED = {"exit", "quit", "reset", "stop", "jobs"}
-_TOOL_ORDER = ("read_file", "list_dir", "glob", "grep", "write_file", "edit_file", "shell")
+_TOOL_ORDER = ("read_file", "list_dir", "glob", "grep", "write_file", "edit_file", "shell", "view_image")
 _DEFAULT_TOOLS = ("read_file", "list_dir", "glob", "grep")
 _FORBIDDEN = set("|;&<>`$()\r\n")
 _SCALAR_KEYS = ("name", "description", "run", "task")
@@ -129,12 +130,18 @@ class RestrictedToolbox:
     def todos(self) -> list[dict]:
         return self.inner.todos
 
+    @property
+    def vision(self) -> bool:
+        return self.inner.vision
+
+    @vision.setter
+    def vision(self, enabled: bool) -> None:
+        self.inner.vision = enabled
+
     def schemas(self) -> list[dict]:
-        from foo_ai.tools import TOOL_SCHEMAS
+        return [item for item in self.inner.schemas() if item["function"]["name"] in self.allowed]
 
-        return [item for item in TOOL_SCHEMAS if item["function"]["name"] in self.allowed]
-
-    def run(self, name: str, raw: object) -> str:
+    def run(self, name: str, raw: object) -> str | ToolResult:
         from foo_ai.tools import cap_result
 
         try:

@@ -7,6 +7,7 @@ from foo_ai.context import Context
 from foo_ai.skill import render_inline, run_subagent
 from foo_ai.tools import ASK_DISMISSED, ASK_NO_USER, ASK_SKIPPED
 from foo_ai.usage import format_usage_line, parse_usage
+from foo_ai.vision import ToolResult
 
 _STOP = "Stopped: tool-call limit reached before a final answer."
 _NUDGE_LIMIT = 2
@@ -94,14 +95,17 @@ class Agent:
         except ChatError as exc:
             return f"error: {exc}"
 
-    def ask(self, text: str) -> str:
+    def ask(self, text: str, *, images: list[str] | None = None) -> str:
         text = text.strip()
-        if not text:
+        if not text and not images:
             return ""
+        if images and not self.provider.vision:
+            raise ChatError("Image input requires a vision-enabled provider")
+        self.toolbox.vision = self.provider.vision
         self._begin_request()
         if self.session.repair():
             self.session.save()
-        self.session.add_user(text)
+        self.session.add_user(text, images=images)
         self.session.save()
         schemas = self.toolbox.schemas()
         for _ in range(self.max_steps):
@@ -137,11 +141,12 @@ class Agent:
                 except KeyboardInterrupt:
                     raise
                 self._record_tool(call["id"], name, result)
-                if name == "todo_write" and not result.startswith("error:"):
+                text = result.content if isinstance(result, ToolResult) else result
+                if name == "todo_write" and not text.startswith("error:"):
                     self._publish_todos()
-                if name == "ask" and result not in {ASK_DISMISSED, ASK_NO_USER} and not result.startswith("error:"):
+                if name == "ask" and text not in {ASK_DISMISSED, ASK_NO_USER} and not text.startswith("error:"):
                     self._asked = True
-                if result == ASK_DISMISSED:
+                if text == ASK_DISMISSED:
                     dismissed = True
             if dismissed:
                 return ASK_DISMISSED
@@ -179,8 +184,12 @@ class Agent:
         self.session.save()
         return completion.content
 
-    def _record_tool(self, call_id: str, name: str, result: str) -> None:
-        self.session.add_tool(call_id, name, result)
+    def _record_tool(self, call_id: str, name: str, result: str | ToolResult) -> None:
+        images = None
+        if isinstance(result, ToolResult):
+            images = result.images
+            result = result.content
+        self.session.add_tool(call_id, name, result, images=images)
         self.session.save()
         if self.sink is not None:
             self.sink.tool_result(name, result)

@@ -79,6 +79,19 @@ model = "deepseek-flash"
 
 `context_window` is the token limit used in the context line and the limit that drives maintenance. The automatic trigger is 80% of it, `800000` tokens on the built-in window of `1000000`. See [Context](context.md). `0` turns maintenance off and leaves the limit off the line. The same sample round then prints `context 178.1K · usage total 178100 624 · cache 98.62%`.
 
+## Vision
+
+Set `vision = true` in the selected provider table in `foo-ai.toml`, before any nested `extra_body` table. Only enable it for an endpoint and model that accept images. The default is `false`.
+
+```toml
+[providers.home]
+vision = true
+```
+
+This enables [view_image](tools.md#view_image) and sends supported MCP images to the selected provider. Image bytes can be sent again on later requests while the image remains in the active conversation. Text-only providers receive just the text.
+
+Chat Completions uses `text` and `image_url` parts with a nested URL. Responses uses `input_text` and `input_image` parts with a string `image_url`. For tool images, both adapters append a user message after all results for the same assistant turn, preserving image order. This extra message exists only in the request.
+
 ## Request
 
 Each completion is a streaming `POST`. The socket read is bounded by the caller's stall bound: `--read-timeout` on the console program and on the page, 300 seconds unless the flag says otherwise, and `0` waits forever. A round that sends nothing for that long raises `ChatError` with `cannot reach {url}: {reason}`. The client follows HTTP redirects. Headers are `Content-Type: application/json`, `Accept: text/event-stream`, and, when the API key is non-empty, `Authorization: Bearer {key}`.
@@ -86,7 +99,7 @@ Each completion is a streaming `POST`. The socket read is bounded by the caller'
 Build the JSON object in this order. A later step overwrites an earlier key of the same name. `extra_body` is a shallow update: a nested table replaces that key, it does not merge into it.
 
 1. `model`, `messages`, and `stream: true`. An assistant message's `output` key is omitted. That key is only for the Responses API.
-2. `tools`, only when the caller passed a list. The summary call passes no list, and the key is omitted. An empty list would send `"tools": []`. Normal rounds send the nine built-in tools, then `run_skill` when a skill is loaded, then MCP tools.
+2. `tools`, only when the caller passed a list. The summary call passes no list, and the key is omitted. An empty list would send `"tools": []`. Normal rounds send the enabled built-in tools, then `run_skill` when a skill is loaded, then MCP tools.
 3. Shallow-merge `extra_body`.
 4. If `stream_options` is still absent, set it to `{"include_usage": true}`. An extra body that already set `stream_options` wins.
 

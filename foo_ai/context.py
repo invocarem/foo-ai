@@ -13,6 +13,8 @@ _DISCARD = "Earlier turns were removed to fit the context window."
 def transcript_chars(messages: list[dict]) -> int:
     total = 0
     for message in messages:
+        # Approximate 1,024 tokens per image at the initial text ratio.
+        total += 4096 * len(message.get("images", ()))
         for key in ("content", "reasoning_content", "name"):
             value = message.get(key)
             if isinstance(value, str):

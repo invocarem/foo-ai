@@ -27,7 +27,7 @@ Blank lines in the frontmatter are ignored. A key line is `key: value`, split on
 | `shell` | list | Command prefixes. Used only when `tools` includes `shell`. |
 | `task` | one line | Default arguments for a slash invocation with an empty remainder. Omitted means there is no default. |
 
-`tools` names one or more of `read_file`, `list_dir`, `glob`, `grep`, `write_file`, `edit_file`, and `shell`, separated by commas. Empty tokens are dropped. An unknown token invalidates the file. Duplicate tokens are ignored. The child sees the kept names in the seven-tool order, not the order written in the file.
+`tools` names one or more of `read_file`, `list_dir`, `glob`, `grep`, `write_file`, `edit_file`, `shell`, and `view_image` (requires vision), separated by commas. Empty tokens are dropped. An unknown token invalidates the file. Duplicate tokens are ignored. The child sees the kept names in built-in order.
 
 `shell` is a list of prefixes. Each prefix is 1 to 200 characters. A prefix that is empty or that contains ``| & ; < > ` $ ( )`` or a newline invalidates the file. When `shell` is one of the tools, the list is required and non-empty. When `shell` is not one of the tools, a shell list is ignored. An inline skill stores these fields and does not use them; an invalid field still rejects the file.
 
@@ -88,7 +88,7 @@ Several names are comma-separated in catalog order: `Skills: /profile, /review.`
 
 ## run_skill
 
-`run_skill` is sent after the nine built-in schemas and before the MCP schemas. Its schema is stable for every skill:
+`run_skill` is sent after the enabled built-in schemas and before the MCP schemas. Its schema is stable for every skill:
 
 ```json
 {
@@ -155,7 +155,7 @@ The child's answer text and reasoning are not printed on their own. With `--verb
 
 The name line is a newline, `[{skill}] → {tool}`, and no trailing newline. The result line is a newline, `[{skill}] `, the result, and a newline. Without `--verbose`, child tools print nothing. `--show-thinking` does not print child reasoning.
 
-The child tool list is its allowed names, in seven-tool order. It does not include `run_skill` or MCP tools. The child uses the same step budget as the parent. Its rounds do not reduce the parent's remaining rounds. The closing round in [Agent loop](agent-loop.md) applies after that budget. Reaching the budget with no answer returns the same stop sentence the parent uses, as the tool result, without printing that sentence as parent answer text.
+The child tool list is its allowed names, in built-in order. It does not include `run_skill` or MCP tools. The child uses the same step budget as the parent. Its rounds do not reduce the parent's remaining rounds. The closing round in [Agent loop](agent-loop.md) applies after that budget. Reaching the budget with no answer returns the same stop sentence the parent uses, as the tool result, without printing that sentence as parent answer text.
 
 `shell` inside a child does not ask for confirmation and does not print the `$` line. `background: true` returns `error: background is not allowed for this skill` and does not run. A non-blank `id`, or an `id` that is not a string and not null, returns `error: id is not allowed for this skill` and does not stop a process. A missing, null, or blank `id` is ignored. When a real `id` and `background` are both set, the `id` error is the one returned. Otherwise the command is stripped. It runs only when it contains none of the forbidden characters and it equals a prefix or continues with a space after a prefix. `git diff` allows `git diff --stat` and rejects `git difftool`. Any other command returns `error: command is not allowed for this skill` and does not run. An allowed command then follows the parent shell's timeout, output, and exit line.
 

@@ -113,6 +113,8 @@ The suite uses only the standard library. It does not call a model server; the d
 
 ## Tools
 
+Set `vision = true` on a [vision-capable provider](docs/provider.md#vision) to enable [view_image](docs/tools.md#view_image). Ask the agent to inspect a workspace file such as `screenshots/login.png`.
+
 `read_file`, `list_dir`, `glob`, `grep`, `edit_file`, `write_file`, `shell`, `todo_write`, and `ask`, plus `run_skill` when a skill is loaded. Paths stay inside `--workspace`, which defaults to the current directory. `foo-ai.toml` is read from `--launch` when that flag is set, and from the current directory otherwise, so the launch directory can differ from the workspace. A repository can turn MCP servers on or off for itself with `.foo-ai.toml` in that workspace. The same file can set `max_steps` for that repository. One number covers the request and `/review`. `--max-steps` overrides it. When none of those is set, the budget is 200.
 
 A skill is a `SKILL.md` playbook. The package ships `explore` and `review`. A file at `.foo-ai/skills/<name>/SKILL.md` adds a skill, or replaces the built-in of the same name, on the next launch. See [docs/skills.md](docs/skills.md).

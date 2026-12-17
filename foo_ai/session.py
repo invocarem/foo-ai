@@ -128,6 +128,7 @@ class Session:
             if not isinstance(value, dict) or not isinstance(value.get("role"), str):
                 self.note = self._mark_broken()
                 return self.note
+            value.pop("images", None)
             parsed.append(value)
         if not parsed:
             self.path.unlink()
@@ -161,12 +162,20 @@ class Session:
         temporary = self.directory / "session.jsonl.tmp"
         with temporary.open("w", encoding="utf-8", newline="\n") as handle:
             for message in self.messages:
+                if message.get("images"):
+                    message = message.copy()
+                    message.pop("images")
+                    content = message.get("content")
+                    content = content if isinstance(content, str) else ""
+                    message["content"] = content + "\n[Image data omitted on resume.]"
                 handle.write(json.dumps(message, ensure_ascii=False))
                 handle.write("\n")
         _replace_transcript(temporary, self.path)
 
-    def add_user(self, text: str) -> None:
+    def add_user(self, text: str, *, images: list[str] | None = None) -> None:
         self.messages.append({"role": "user", "content": text})
+        if images:
+            self.messages[-1]["images"] = images
 
     def add_assistant(
         self,
@@ -188,7 +197,7 @@ class Session:
             record["output"] = output
         self.messages.append(record)
 
-    def add_tool(self, call_id: str, name: str, content: str) -> None:
+    def add_tool(self, call_id: str, name: str, content: str, *, images: list[str] | None = None) -> None:
         self.messages.append(
             {
                 "role": "tool",
@@ -197,6 +206,8 @@ class Session:
                 "content": content,
             }
         )
+        if images:
+            self.messages[-1]["images"] = images
 
     def repair(self) -> bool:
         return repair_messages(self.messages)

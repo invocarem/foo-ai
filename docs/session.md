@@ -1,5 +1,7 @@
 # Session
 
+User and tool images stay in memory. Saved messages retain their text and an omission notice. After resuming, use `view_image` to inspect the current workspace file again.
+
 The conversation is stored at `.foo-ai/session.jsonl` inside the workspace. `grep` and `glob` do not descend into `.foo-ai`. `list_dir` still shows that directory when it is asked to list the parent.
 
 `.foo-ai/launch.lock` is the launch lock, not part of the transcript: one session per workspace, console program or page, released when the process exits and left in place, unlocked. See [Agent loop](agent-loop.md).

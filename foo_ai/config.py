@@ -27,6 +27,7 @@ class Provider:
     api_key: str
     extra_body: dict
     api: str = "chat"
+    vision: bool = False
 
 
 @dataclass
@@ -152,6 +153,10 @@ def _parse_context_window(value: object) -> int:
 
 
 def _apply_fields(provider: Provider, table: dict) -> None:
+    if "vision" in table:
+        if not isinstance(table["vision"], bool):
+            raise ConfigError("vision must be a boolean")
+        provider.vision = table["vision"]
     if "base_url" in table:
         value = table["base_url"]
         if isinstance(value, str) and value.strip():

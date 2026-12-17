@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -11,6 +12,7 @@ import threading
 from foo_ai import __version__
 from foo_ai.config import McpSpec
 from foo_ai.tools import TOOL_NAMES, parse_arguments
+from foo_ai.vision import MAX_BYTES, ToolResult, prepare_image
 
 
 class _Problem(Exception):
@@ -94,7 +96,7 @@ def _schema(server_name: str, raw_name: str, advertised: str, tool: dict) -> dic
     }
 
 
-def render_tool_result(result: object) -> str:
+def render_tool_result(result: object, *, vision: bool = False) -> str | ToolResult:
     if not isinstance(result, dict):
         return "error: tool result was not an object"
     body = "\n".join(_content_parts(result.get("content"))).strip()
@@ -105,6 +107,22 @@ def render_tool_result(result: object) -> str:
             body = "error: " + body
     elif body == "":
         body = "[empty tool result]"
+    blocks = result.get("content")
+    if vision and not result.get("isError") and isinstance(blocks, list):
+        images = []
+        for block in blocks:
+            if not isinstance(block, dict) or block.get("type") != "image":
+                continue
+            data = block.get("data")
+            if not isinstance(data, str) or len(data) > MAX_BYTES * 4 // 3:
+                continue
+            try:
+                _, url = prepare_image(base64.b64decode(data, validate=True))
+            except ValueError:
+                continue
+            images.append(url)
+        if images:
+            return ToolResult(body, images)
     return body
 
 
@@ -201,7 +219,7 @@ class McpProcess:
             return None, text
         return tools, None
 
-    def call_tool(self, name: str, arguments: dict) -> str:
+    def call_tool(self, name: str, arguments: dict, *, vision: bool = False) -> str | ToolResult:
         if self.failure:
             return f"error: {self.failure}"
         try:
@@ -216,7 +234,7 @@ class McpProcess:
             return f"error: {text}"
         except _RpcError as exc:
             return f"error: {exc}"
-        return render_tool_result(result)
+        return render_tool_result(result, vision=vision)
 
     def close(self) -> None:
         proc = self.proc
@@ -446,7 +464,7 @@ class McpPool:
     def knows(self, name: str) -> bool:
         return name in self._by_name
 
-    def call(self, name: str, raw: object) -> str:
+    def call(self, name: str, raw: object, *, vision: bool = False) -> str | ToolResult:
         found = self._by_name.get(name)
         if found is None:
             return f"error: unknown tool {name!r}"
@@ -454,7 +472,7 @@ class McpPool:
         parsed = parse_arguments(raw, mcp=True)
         if isinstance(parsed, str):
             return parsed
-        return server.call_tool(original, parsed)
+        return server.call_tool(original, parsed, vision=vision)
 
     def close(self) -> None:
         for server in self.servers:

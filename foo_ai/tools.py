@@ -15,7 +15,10 @@ import threading
 import time
 from pathlib import Path
 
+from foo_ai.vision import MAX_BYTES, ToolResult, image_type, prepare_image
+
 TOOL_NAMES = (
+    "view_image",
     "read_file",
     "list_dir",
     "glob",
@@ -33,6 +36,19 @@ RESULT_LIMIT = 20_000
 BACKGROUND_LIMIT = 5
 GLOB_MATCH_LIMIT = 200
 _SKIP_DIRS = {".git", ".venv", "venv", "__pycache__", "node_modules", ".foo-ai"}
+
+VIEW_IMAGE_SCHEMA = {
+    "type": "function",
+    "function": {
+        "name": "view_image",
+        "description": "Inspect a workspace PNG, JPEG, GIF or WebP image. Maximum 3 MiB and 40 million pixels.",
+        "parameters": {
+            "type": "object",
+            "properties": {"path": {"type": "string", "description": "Workspace-relative image path."}},
+            "required": ["path"],
+        },
+    },
+}
 
 TOOL_SCHEMAS = [
     {
@@ -735,6 +751,7 @@ def plan_edit(workspace: Path, args: dict) -> tuple[Path, str, str, str] | str:
 class Toolbox:
     def __init__(self, workspace: Path, confirm, mcp=None, skills=None, asker=None, decisions=None, shell_dots=None):
         self.workspace = workspace.resolve()
+        self.vision = False
         self.confirm = confirm
         self.mcp = mcp
         self.skills = skills
@@ -760,11 +777,16 @@ class Toolbox:
         skill_schemas = []
         if self.skills is not None and self.skills.entries:
             skill_schemas = [RUN_SKILL_SCHEMA]
-        return [*TOOL_SCHEMAS, *skill_schemas, *extra]
+        images = [VIEW_IMAGE_SCHEMA] if self.vision else []
+        return [*TOOL_SCHEMAS, *images, *skill_schemas, *extra]
 
-    def run(self, name: str, raw: object) -> str:
+    def run(self, name: str, raw: object) -> str | ToolResult:
         try:
-            if name == "read_file":
+            if name == "view_image":
+                if not self.vision:
+                    return "error: view_image requires a vision-enabled provider"
+                return self._view_image(raw)
+            elif name == "read_file":
                 result = self._read_file(raw)
             elif name == "list_dir":
                 result = self._list_dir(raw)
@@ -785,7 +807,9 @@ class Toolbox:
             elif name == "run_skill":
                 result = self._run_skill(raw)
             elif self.mcp is not None and self.mcp.knows(name):
-                result = self.mcp.call(name, raw)
+                result = self.mcp.call(name, raw, vision=self.vision)
+                if isinstance(result, ToolResult):
+                    return ToolResult(cap_result(result.content), result.images)
             else:
                 result = f"error: unknown tool {name!r}"
         except Exception as exc:
@@ -794,6 +818,19 @@ class Toolbox:
 
     def _resolve(self, raw: object) -> Path | str:
         return _inside(self.workspace, raw)
+
+    def _view_image(self, raw: object) -> str | ToolResult:
+        args = parse_arguments(raw)
+        if isinstance(args, str):
+            return args
+        path = self._resolve(args.get("path"))
+        if isinstance(path, str):
+            return path
+        if not path.is_file():
+            return "error: expected a regular image file in the workspace"
+        with path.open("rb") as handle:
+            label, image = prepare_image(handle.read(MAX_BYTES + 1))
+        return ToolResult(f"{label} {path.relative_to(self.workspace)}", [image])
 
     def _read_file(self, raw: object) -> str:
         args = parse_arguments(raw)
@@ -804,6 +841,10 @@ class Toolbox:
             return resolved
         if not resolved.is_file():
             return f"error: not a file: {_final_name(args.get('path', ''), resolved)}"
+        with resolved.open("rb") as handle:
+            if image_type(handle.read(12)):
+                hint = "use view_image" if self.vision else "select a vision-enabled provider"
+                return f"error: image file, {hint}"
         text = resolved.read_text(encoding="utf-8", errors="replace")
         lines = text.splitlines()
         offset = _offset(args.get("offset"))

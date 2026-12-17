@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import io
 import json
 import os
@@ -23,7 +24,16 @@ sys.path.insert(0, str(ROOT))
 from foo_ai import __version__
 from foo_ai.agent import Agent
 from foo_ai.cli import Confirmer, build_parser, main
-from foo_ai.client import ChatError, Client, Completion, _normalize_calls, _responses_payload
+from foo_ai.client import (
+    ChatError,
+    Client,
+    Completion,
+    _chat_messages,
+    _chat_payload,
+    _normalize_calls,
+    _responses_input,
+    _responses_payload,
+)
 from foo_ai.config import (
     ConfigError,
     Provider,
@@ -1367,6 +1377,117 @@ class UsageTests(unittest.TestCase):
         self.assertEqual(compact(178100), "178.1K")
         self.assertEqual(compact(1_000_000), "1M")
         self.assertEqual(compact(1_500_000), "1.5M")
+
+
+class VisionTests(unittest.TestCase):
+    png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    url = "data:image/png;base64," + png
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.box = Toolbox(self.root, None)
+        self.path = self.root / "shot.png"
+        self.path.write_bytes(base64.b64decode(self.png))
+
+    def test_opt_in_and_skill_permissions(self):
+        self.assertFalse(load_config(directory=self.root).provider.vision)
+        self.assertNotIn("view_image", [s["function"]["name"] for s in self.box.schemas()])
+        self.assertIn("error:", self.box.run("view_image", {"path": "shot.png"}))
+        file = self.root / "foo-ai.toml"
+        file.write_text('[providers.home]\nvision = "false"\n')
+        with self.assertRaises(ConfigError):
+            load_config(directory=self.root)
+        file.write_text("[providers.home]\nvision = true\n")
+        self.assertTrue(load_config(directory=self.root).provider.vision)
+        child = RestrictedToolbox(self.box, ("view_image",), ())
+        self.assertEqual(child.schemas(), [])
+        child.vision = True
+        self.assertEqual([s["function"]["name"] for s in child.schemas()], ["view_image"])
+        self.assertIn("unknown tool", child.run("read_file", {}))
+
+    def test_agent_replay_and_resume(self):
+        provider = load_config(directory=self.root).provider
+        provider.vision = True
+        first = tool_call("view_image", '{"path":"shot.png"}')
+        first.tool_calls.extend(tool_call("list_dir", "{}", "second").tool_calls)
+        client = ScriptedClient([first, answer("done")])
+        session, sink = Session(self.root), Sink()
+        agent = Agent(provider, session, self.box, client, sink, 3)
+        self.assertEqual(agent.ask("compare", images=[self.url]), "done")
+        messages = client.seen[1]["messages"]
+        self.assertEqual(messages[-2]["images"], [self.url])
+        self.assertIn("1x1", sink.results[0][1])
+        self.assertNotIn(self.png, str(sink.results))
+        self.assertNotIn(self.png, session.path.read_text(encoding="utf-8"))
+        self.assertEqual(transcript_chars([{"images": [self.url]}]), 4096)
+        for build, key, kind, expected in [
+            (_chat_payload, "messages", "image_url", {"url": self.url}),
+            (_responses_payload, "input", "input_image", self.url),
+        ]:
+            items = build(provider, messages, None)[key]
+            for item in (items[1], items[-1]):
+                self.assertEqual(item["role"], "user")
+                self.assertEqual(item["content"][1], {"type": kind, "image_url": expected})
+            self.assertNotIn("images", items[-3])
+            self.assertEqual(items[-2].get("call_id", items[-2].get("tool_call_id")), "second")
+            provider.vision = False
+            self.assertNotIn(self.png, str(build(provider, messages, None)))
+            provider.vision = True
+        session.load()
+        self.assertNotIn(self.png, str(session.messages))
+        self.assertIn("omitted on resume", session.messages[-3]["content"])
+
+    def test_bounds_and_detection(self):
+        self.box.vision = True
+        args = {"path": "shot.png"}
+        self.assertIn("view_image", self.box.run("read_file", args))
+        self.assertIn("escapes", self.box.run("view_image", {"path": "../shot.png"}))
+        data = self.path.read_bytes()
+        self.path.write_bytes(data[:16] + (40_000_001).to_bytes(4) + data[20:])
+        self.assertIn("pixels", self.box.run("view_image", args))
+        self.path.write_bytes(b"x" * ((3 << 20) + 1))
+        self.assertIn("3 MiB", self.box.run("view_image", args))
+        self.path.write_bytes(b"not an image")
+        self.assertIn("invalid", self.box.run("view_image", args))
+
+    def test_image_headers_without_extension(self):
+        self.box.vision = True
+        # Small container fixtures exercise header parsing without a pixel decoder.
+        for mime, data in [
+            ("gif", b"GIF89a\x03\0\x02\0\0\0\0;"),
+            ("jpeg", b"\xff\xd8\xff\xe0\0\x04xx\xff\xc0\0\x0b\x08\0\x02\0\x03\x01\x01\x11\0\xff\xd9"),
+            ("webp", b"RIFF\x16\0\0\0WEBPVP8X\x0a\0\0\0\0\0\0\0\x02\0\0\x01\0\0"),
+            ("webp", b"RIFF\x16\0\0\0WEBPVP8 \x0a\0\0\0\0\0\0\x9d\x01\x2a\x03\0\x02\0"),
+            ("webp", b"RIFF\x12\0\0\0WEBPVP8L\x05\0\0\0\x2f\x02\x40\0\0\0"),
+        ]:
+            with self.subTest(data=data):
+                (self.root / "sample").write_bytes(data)
+                result = self.box.run("view_image", {"path": "sample"})
+                self.assertEqual(result.content, f"[image: image/{mime}, 3x2] sample")
+                self.assertEqual(base64.b64decode(result.images[0].split(",")[1]), data)
+
+    def test_mcp_image_blocks(self):
+        result = {"content": [{"type": "image", "data": self.png}, {"type": "image", "data": "!"}]}
+        self.assertEqual(render_tool_result(result), "[image]\n[image]")
+        self.assertEqual(render_tool_result(result, vision=True).images, [self.url])
+
+    def test_payload_builders_ignore_non_object_messages(self):
+        messages = ["not a message", {"role": "user", "content": "hi"}]
+        self.assertEqual(_chat_messages(messages, vision=True), messages)
+        self.assertEqual(
+            _responses_input(messages, store=False, vision=True),
+            [{"role": "user", "content": "hi"}],
+        )
+
+    def test_save_omits_images_with_non_text_content(self):
+        session = Session(self.root)
+        session.messages.append({"role": "assistant", "content": None, "images": [self.url]})
+        session.save()
+        saved = [json.loads(line) for line in session.path.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(saved[-1]["content"], "\n[Image data omitted on resume.]")
+        self.assertNotIn("images", saved[-1])
 
 
 class ToolTests(unittest.TestCase):
