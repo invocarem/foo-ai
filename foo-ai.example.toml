@@ -12,6 +12,12 @@ model = "DeepSeek-V4.1-Flash-1017"
 # vision = true
 # api_key = ""
 
+# Sampling parameters sit directly under extra_body and are sent top-level.
+# Keep them out of chat_template_kwargs, which only feeds the chat template.
+[providers.home.extra_body]
+# temperature = 0.7
+# top_p = 0.95
+
 [providers.home.extra_body.chat_template_kwargs]
 reasoning_effort = "max"
 thinking = true
