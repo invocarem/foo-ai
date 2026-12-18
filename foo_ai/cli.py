@@ -24,6 +24,7 @@ from foo_ai.lock import WorkspaceBusy, lock_workspace
 from foo_ai.mcp import McpPool
 from foo_ai.notify import Notifier
 from foo_ai.session import Session, SessionSaveError
+from foo_ai.terminal import WorkspaceDisplay
 from foo_ai.skill import load_skills, match_slash, skills_banner, system_prompt
 from foo_ai.tools import Toolbox, format_jobs, is_background_shell_result
 
@@ -323,7 +324,7 @@ def _run(args, workspace: Path) -> int:
         banner = skills_banner(skills)
         if banner:
             print(banner, flush=True)
-        return _interactive(agent, confirmer, notifier, channel)
+        return _interactive(agent, confirmer, notifier, channel, workspace)
     finally:
         if agent is not None:
             agent.toolbox.close_jobs()
@@ -711,10 +712,13 @@ def _interactive(
     confirmer: Confirmer,
     notifier: Notifier | None = None,
     channel: ChannelClient | None = None,
+    workspace: Path | None = None,
 ) -> int:
     """The prompt, with the channel name given back however the session ends."""
     try:
-        return _prompt_loop(agent, confirmer, notifier, channel)
+        display = WorkspaceDisplay(workspace)
+        with display.session():
+            return _prompt_loop(agent, confirmer, display, notifier, channel)
     finally:
         _release_channel(channel)
 
@@ -722,15 +726,14 @@ def _interactive(
 def _prompt_loop(
     agent: Agent,
     confirmer: Confirmer,
+    display: WorkspaceDisplay,
     notifier: Notifier | None = None,
     channel: ChannelClient | None = None,
 ) -> int:
     while True:
         try:
-            if channel is None:
-                line = input("\n> ")
-            else:
-                line = channel.read("\n> ")
+            prompt = display.prompt()
+            line = input(prompt) if channel is None else channel.read(prompt)
         except EOFError:
             sys.stdout.write("\n")
             sys.stdout.flush()
@@ -746,6 +749,14 @@ def _prompt_loop(
             agent.toolbox.close_jobs()
             return 0
         confirmer.reset()
+        if command in {"/pwd", "/status"}:
+            print(display.path, flush=True)
+            if command == "/status":
+                print(f"{agent.provider.name} · {agent.provider.model}", flush=True)
+                branch = display.current_branch()
+                if branch:
+                    print(f"Branch {branch}", flush=True)
+            continue
         if command == "/reset":
             print(agent.reset(), flush=True)
             continue
@@ -765,6 +776,7 @@ def _prompt_loop(
                     for job_id, status in results:
                         print(f"{status} {job_id}", flush=True)
             continue
+        display.show("Working")
         matched = match_slash(command, agent.toolbox.skills)
         if matched is not None:
             name, arguments = matched

@@ -36,6 +36,8 @@ That prints `Foo AI 0.1.0`.
 
 A second `foo-ai` in the same workspace does not start. It prints `Foo AI is already running in <workspace>` on standard error and exits 1, so a launch you forgot to close fails at once instead of hanging on its first prompt. The desktop page holds the same lock, so one workspace holds one session whichever program opened it. The lock is `.foo-ai/launch.lock`: the operating system releases it when the process exits, including after a crash, and a different workspace is a different lock. Two agents on one repository are two worktrees; see [Channel](#channel).
 
+In supported terminals, the tab title identifies the workspace and the bottom row shows the working directory, Git branch when space permits, and whether Foo AI is ready or working. Use `/pwd` for the full workspace path or `/status` for the path, provider, model and current branch. These commands run locally. Set `FOO_AI_SIMPLE_PROMPT=1` to show the path above each prompt instead, for example if your terminal limits scrollback with a pinned footer. Pipes and one-shot runs omit the display.
+
 Optional install so the `foo-ai` command is on your path:
 
 ```sh
