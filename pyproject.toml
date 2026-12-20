@@ -1,18 +1,35 @@
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "foo-ai"
-version = "0.1.0"
+dynamic = ["version"]
 description = "A small Python coding agent."
+readme = "README.md"
 requires-python = ">=3.11"
+license = "MIT"
+authors = [{ name = "dashtotherock" }]
+keywords = ["coding agent", "llm", "cli"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Operating System :: OS Independent",
+    "Environment :: Console",
+]
 dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/invocarem/foo-ai"
+Source = "https://github.com/invocarem/foo-ai"
 
 [project.scripts]
 foo-ai = "foo_ai.cli:main"
 foo-ai-desktop = "foo_ai.gui:main"
 foo-ai-channel = "foo_ai.channel:main"
+
+[tool.setuptools.dynamic]
+version = {attr = "foo_ai.__version__"}
 
 [tool.setuptools.packages.find]
 include = ["foo_ai*"]

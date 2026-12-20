@@ -8,6 +8,7 @@ import re
 import sys
 from pathlib import Path
 
+from foo_ai import __version__
 from foo_ai.agent import Agent
 from foo_ai.client import ChatError, Client
 from foo_ai.channel import ChannelClient, TranscriptSink, channel_label, make_channel
@@ -188,7 +189,7 @@ def main(argv: list[str] | None = None) -> int:
             return code
         return 2
     if args.version:
-        print("Foo AI 0.1.0", flush=True)
+        print(f"Foo AI {__version__}", flush=True)
         return 0
     if args.max_steps is not None and args.max_steps <= 0:
         sys.stderr.write("max_steps must be a positive integer\n")

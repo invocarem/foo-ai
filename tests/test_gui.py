@@ -22,6 +22,7 @@ from email.message import EmailMessage
 from pathlib import Path
 from unittest import mock
 
+from foo_ai import __version__
 from foo_ai.channel import ChannelClient, ChannelError, ChannelServer, Clients, CommandQueue
 from foo_ai.client import ChatError, Client, Completion
 from foo_ai.config import (
@@ -2197,7 +2198,7 @@ class GuiCommandLineTests(unittest.TestCase):
                 env=clean_env(),
             )
         self.assertEqual(result.returncode, 0)
-        self.assertEqual(result.stdout, "Foo AI 0.1.0\n")
+        self.assertEqual(result.stdout, f"Foo AI {__version__}\n")
 
     def test_a_bad_step_budget_exits_one(self):
         with tempfile.TemporaryDirectory() as folder:

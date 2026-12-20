@@ -238,12 +238,12 @@ class PackageTests(unittest.TestCase):
         with mock.patch("sys.stdout", stdout), mock.patch("sys.stderr", stderr):
             code = main(["--version"])
         self.assertEqual(code, 0)
-        self.assertEqual(stdout.getvalue(), "Foo AI 0.1.0\n")
+        self.assertEqual(stdout.getvalue(), f"Foo AI {__version__}\n")
         with tempfile.TemporaryDirectory() as directory:
             (Path(directory) / "foo-ai.toml").write_text("this is not toml {\n", encoding="utf-8")
             result = run_cli(["--version"], Path(directory))
         self.assertEqual(result.returncode, 0)
-        self.assertEqual(result.stdout, "Foo AI 0.1.0\n")
+        self.assertEqual(result.stdout, f"Foo AI {__version__}\n")
         result = run_cli(["--not-a-flag"], Path(tempfile.mkdtemp()))
         self.assertEqual(result.returncode, 2)
         result = run_cli(["--max-steps", "0"], Path(tempfile.mkdtemp()))
