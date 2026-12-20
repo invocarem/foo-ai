@@ -47,6 +47,14 @@ foo-ai
 
 `requirements.txt` has no third-party packages. It installs this directory with `-e .`, which is the same as `pip install -e .`.
 
+A tagged release attaches the wheel and the sdist to [GitHub releases](https://github.com/invocarem/foo-ai/releases), so no checkout is needed:
+
+```sh
+pipx install https://github.com/invocarem/foo-ai/releases/download/v0.1.0/foo_ai-0.1.0-py3-none-any.whl
+```
+
+That installs `foo-ai`, `foo-ai-desktop`, and `foo-ai-channel`; `pip install` the same file works too.
+
 Inside the session, `/reset` archives the conversation and starts a new one. `/exit` quits. `/jobs` lists background commands and `/stop` stops them. `/explore how does config load` runs the built-in explore skill. `/review` runs the built-in review skill, and `/review focus on auth` passes that remainder as its task. The transcript is stored in `.foo-ai/session.jsonl` under the workspace and reloaded on the next launch. `--show-thinking` prints the model's reasoning. `--verbose` prints full tool output. `--yes` runs shell commands without asking, including a background start. Those three are saved defaults too: `[cli] thinking`, `[cli] verbose`, and `[cli] yes` in the settings file `--config` names, and `--no-show-thinking`, `--no-verbose`, and `--no-yes` turn one off for the run that names it. `--notify` posts the desktop page's ntfy.sh messages when a request finishes, fails, or waits for you; `[notify] enabled` in that settings file turns it on for every launch, and `--no-notify` turns it off for the run that names it. The topic is the one the page stores, and `--config PATH` names that settings file, as it does for the page. `--channel URL` takes the next interactive command from a channel service at that URL, and posts each turn so the page shows it, and puts its `ask` questions there so the phone answers them; a one-shot run ignores it. `[channel] url` in that settings file is the URL for a launch that names no `--channel`, and a named flag wins. The token is `--channel-token`, or `FOO_AI_CHANNEL_TOKEN`, or `[channel] token` in that settings file. See [Channel](#channel).
 
 Copy `foo-ai.example.toml` to `foo-ai.toml` to change providers. `foo-ai.toml` is local and holds API keys; do not commit it. `--launch PATH` names that file, or a directory that contains it. Without the flag, the file is `foo-ai.toml` in the current directory. `--provider` or `FOO_AI_PROVIDER` chooses a name. `FOO_AI_BASE_URL`, `FOO_AI_MODEL`, and `FOO_AI_API_KEY` override the selected provider.

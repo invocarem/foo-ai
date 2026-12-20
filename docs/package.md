@@ -50,26 +50,43 @@ The running program imports only the standard library. Parse `foo-ai.toml` with 
 
 ## Install
 
-Setuptools is the build backend only. It is not imported by the running program. The project name is `foo-ai`, the version is `0.1.0`, `requires-python` is `>=3.11`, and `dependencies` is empty. The console script is named `foo-ai` and calls the same `main` as `python -m foo_ai`. `main` accepts an optional argv list and returns an exit code. `--version` prints `Foo AI 0.1.0` to standard output and exits 0.
+Setuptools is the build backend only. It is not imported by the running program. The project name is `foo-ai`, the version is `0.1.0` and is read from `foo_ai.__version__` so the package and `--version` share one number, `requires-python` is `>=3.11`, the license is MIT, and `dependencies` is empty. The console script is named `foo-ai` and calls the same `main` as `python -m foo_ai`. `main` accepts an optional argv list and returns an exit code. `--version` prints `Foo AI 0.1.0` to standard output and exits 0.
 
 With the recommended split, `pyproject.toml` is:
 
 ```toml
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "foo-ai"
-version = "0.1.0"
+dynamic = ["version"]
 description = "A small Python coding agent."
+readme = "README.md"
 requires-python = ">=3.11"
+license = "MIT"
+authors = [{ name = "dashtotherock" }]
+keywords = ["coding agent", "llm", "cli"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Operating System :: OS Independent",
+    "Environment :: Console",
+]
 dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/invocarem/foo-ai"
+Source = "https://github.com/invocarem/foo-ai"
 
 [project.scripts]
 foo-ai = "foo_ai.cli:main"
 foo-ai-desktop = "foo_ai.gui:main"
 foo-ai-channel = "foo_ai.channel:main"
+
+[tool.setuptools.dynamic]
+version = {attr = "foo_ai.__version__"}
 
 [tool.setuptools.packages.find]
 include = ["foo_ai*"]
@@ -79,6 +96,8 @@ foo_ai = ["skills/*/SKILL.md", "gui/static/*"]
 ```
 
 The desktop page adds the second script and the `gui/static` package data. The channel service adds the third script. All three are standard-library programs; the CLI contract above is unchanged.
+
+A `v<version>` tag runs the release workflow in `.github/workflows/release.yml`. It checks the tag against `foo_ai.__version__`, runs the unit tests, builds the sdist and the wheel, checks the wheel installs and answers `foo-ai --version`, and attaches `foo_ai-<version>-py3-none-any.whl` and `foo_ai-<version>.tar.gz` to a GitHub Release. The `LICENSE` file at the root is the MIT license the wheel carries.
 
 `.gitignore`:
 
