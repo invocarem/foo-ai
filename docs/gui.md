@@ -403,7 +403,8 @@ npm run dist:win
 npm run dist:linux
 ```
 
-The build copies `foo_ai/` beside the executable. `desktop/node_modules` and
+The build copies `foo_ai/` beside the executable, with `pyproject.toml`,
+`foo-ai.example.toml`, and `LICENSE` beside it. `desktop/node_modules` and
 `desktop/release` are not committed.
 
 On Linux, Electron's user-namespace sandbox is often blocked by AppArmor

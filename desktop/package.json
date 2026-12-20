@@ -45,6 +45,10 @@
       {
         "from": "../foo-ai.example.toml",
         "to": "foo-ai/foo-ai.example.toml"
+      },
+      {
+        "from": "../LICENSE",
+        "to": "foo-ai/LICENSE"
       }
     ],
     "win": {
