@@ -8,6 +8,9 @@ from foo_ai.usage import parse_usage
 
 _PRUNED = "[... tool result middle pruned ...]"
 _DISCARD = "Earlier turns were removed to fit the context window."
+_SUMMARY_LEAD = "Earlier conversation, summarized:\n"
+_TRUNCATED = "\n…[summary truncated]"
+TODO_NUDGE_PREFIX = "[todo] Your task list still has open items."
 
 
 def transcript_chars(messages: list[dict]) -> int:
@@ -84,17 +87,34 @@ class Context:
             _status(sink, "Compressed old tool results.")
         if self.tokens(session.messages) < trigger:
             return
-        self._summarize(session, tail_budget, client, sink)
-        self._discard(session, trigger, hard, sink)
+        if self._live_turn_tokens(session.messages) >= window:
+            _status(sink, "The latest turn alone exceeds the context window.")
+            return
+        self._summarize(session, tail_budget, window, client, sink)
+        self._discard(session, trigger, hard, window, sink)
 
-    def _summarize(self, session, tail_budget: int, client, sink) -> None:
+    def _live_turn_tokens(self, messages: list[dict]) -> int:
+        last_user = _last_user(messages)
+        if last_user is None:
+            return 0
+        return self.tokens([messages[0], *messages[last_user:]])
+
+    def _summary_limit(self, window: int) -> int:
+        # Keep the summary request well under the window so the reply fits too.
+        budget = int((window * 7 // 10) / self.ratio) - len(SUMMARY_PROMPT)
+        return min(40_000, max(200, budget))
+
+    def _summarize(self, session, tail_budget: int, window: int, client, sink) -> None:
         prefix, tail = self._prefix_and_tail(session.messages, tail_budget)
         if not prefix or self.tokens(prefix) < 400:
+            return
+        room = transcript_chars(prefix) // 2 - len(_SUMMARY_LEAD) - len(_TRUNCATED)
+        if room <= 0:
             return
         _status(sink, "Summarizing earlier turns.")
         summary_messages = [
             {"role": "system", "content": SUMMARY_PROMPT},
-            {"role": "user", "content": _summary_source(prefix)},
+            {"role": "user", "content": _summary_source(prefix, self._summary_limit(window))},
         ]
         try:
             reply = client.complete(summary_messages, None, None)
@@ -104,17 +124,15 @@ class Context:
         body = (reply.content or "").strip()
         if not body:
             body = _DISCARD
-        elif len(body) > 8000:
-            body = body[:8000] + "\n…[summary truncated]"
-        summary = {"role": "user", "content": "Earlier conversation, summarized:\n" + body}
+        limit = min(8000, room)
+        if len(body) > limit:
+            body = body[:limit] + _TRUNCATED
+        summary = {"role": "user", "content": _SUMMARY_LEAD + body}
         session.messages = [session.messages[0], summary, *tail]
         session.save()
 
     def _prefix_and_tail(self, messages: list[dict], tail_budget: int) -> tuple[list[dict], list[dict]]:
-        last_user = None
-        for index, message in enumerate(messages):
-            if message.get("role") == "user":
-                last_user = index
+        last_user = _last_user(messages)
         if last_user is None:
             return [], []
         start = last_user
@@ -126,23 +144,22 @@ class Context:
             return [], []
         return messages[1:start], messages[start:]
 
-    def _discard(self, session, trigger: int, hard: int, sink) -> None:
+    def _discard(self, session, trigger: int, hard: int, window: int, sink) -> None:
         if self.tokens(session.messages) < hard:
             return
         messages = session.messages
-        last_user = None
-        for index, message in enumerate(messages):
-            if message.get("role") == "user":
-                last_user = index
+        last_user = _last_user(messages)
         if last_user is None:
             return
         system = messages[0]
         suffix = messages[last_user:]
-        if self.tokens([system, *suffix]) >= trigger:
+        suffix_tokens = self.tokens([system, *suffix])
+        if suffix_tokens >= window:
             return
+        target = trigger if suffix_tokens < trigger else hard
         groups = _groups(messages[1:last_user])
         dropped = False
-        while groups and self.tokens(_assemble(system, groups, suffix, dropped)) >= trigger:
+        while groups and self.tokens(_assemble(system, groups, suffix, dropped)) >= target:
             groups.pop(0)
             dropped = True
         if not dropped:
@@ -150,6 +167,39 @@ class Context:
         session.messages = _assemble(system, groups, suffix, True)
         session.save()
         _status(sink, "Discarded earlier turns.")
+
+    def force_discard(self, session, window: int, sink) -> bool:
+        """Drop the oldest turns after the provider rejects the request as too long."""
+        if window <= 0:
+            return False
+        messages = session.messages
+        chars = transcript_chars(messages)
+        last_user = _last_user(messages)
+        if last_user is None:
+            return False
+        system = messages[0]
+        suffix = messages[last_user:]
+        if self.tokens([system, *suffix]) >= window:
+            return False
+        groups = _groups(messages[1:last_user])
+        if not groups:
+            return False
+        target = max(1, window // 2)
+        # Even below the target, the retry must shrink after adding the marker.
+        remaining = chars + len(_DISCARD)
+        for count, group in enumerate(groups, 1):
+            remaining -= transcript_chars(group)
+            if remaining < chars and int(remaining * self.ratio) < target:
+                break
+        if remaining >= chars:
+            return False
+        session.messages = _assemble(system, groups[count:], suffix, True)
+        if chars > 0:
+            # The provider rejected the old transcript, so the estimate was low.
+            self.ratio = min(2.0, max(self.ratio, window / chars * 1.1))
+        session.save()
+        _status(sink, "Discarded earlier turns.")
+        return True
 
 
 def _compress(messages: list[dict]) -> bool:
@@ -193,10 +243,30 @@ def _assemble(system: dict, groups: list[list[dict]], suffix: list[dict], droppe
     return messages
 
 
-def _summary_source(prefix: list[dict]) -> str:
+def _is_nudge(message: dict) -> bool:
+    if message.get("role") != "user":
+        return False
+    content = message.get("content")
+    return isinstance(content, str) and content.startswith(TODO_NUDGE_PREFIX)
+
+
+def _last_user(messages: list[dict]) -> int | None:
+    """The latest user message, skipping internal todo nudges."""
+    last = None
+    fallback = None
+    for index, message in enumerate(messages):
+        if message.get("role") != "user":
+            continue
+        fallback = index
+        if not _is_nudge(message):
+            last = index
+    return last if last is not None else fallback
+
+
+def _summary_source(prefix: list[dict], limit: int = 40_000) -> str:
     text = "\n".join(_render(message) for message in prefix)
-    if len(text) > 40_000:
-        return text[:40_000] + "\n…[truncated]"
+    if len(text) > limit:
+        return text[:limit] + "\n…[truncated]"
     return text
 
 

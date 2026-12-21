@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from foo_ai import __version__
-from foo_ai.agent import Agent
+from foo_ai.agent import Agent, _context_length_error
 from foo_ai.cli import Confirmer, build_parser, main
 from foo_ai.client import (
     ChatError,
@@ -52,7 +52,7 @@ from foo_ai.config import (
     user_config_path,
     write_provider_settings,
 )
-from foo_ai.context import Context, transcript_chars
+from foo_ai.context import Context, TODO_NUDGE_PREFIX, _compress, transcript_chars
 from foo_ai.mcp import McpPool, advertise_name, render_tool_result
 from foo_ai.notify import Notifier, NotifyError
 from foo_ai.prompt import SYSTEM_PROMPT
@@ -2314,6 +2314,363 @@ class ContextTests(unittest.TestCase):
         turn["output"][1]["encrypted_content"] = "x" * 100
         self.assertEqual(transcript_chars([turn]), len("Done.") + len("think") + 100)
 
+    def test_compression_slices_and_boundary(self):
+        with tempfile.TemporaryDirectory() as directory:
+            session = Session(Path(directory))
+            session.add_user("go")
+            session.add_assistant(
+                "",
+                "",
+                [{"id": "call_0", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}],
+            )
+            session.add_tool("call_0", "read_file", "y" * 8192)
+            context = Context()
+            sink = Sink()
+            client = ScriptedClient([])
+            context.fit(session, 2_900, client, sink)
+            self.assertEqual(session.messages[3]["content"], "y" * 8192)
+            self.assertEqual(sink.statuses, [])
+            self.assertEqual(client.seen, [])
+            session.messages[3]["content"] = "y" * 8193
+            context.fit(session, 2_900, client, sink)
+            self.assertEqual(
+                session.messages[3]["content"],
+                "y" * 4096 + "[... tool result middle pruned ...]" + "y" * 1024,
+            )
+            self.assertEqual(sink.statuses, ["\nCompressed old tool results.\n"])
+
+    def test_compression_leaves_other_messages_alone(self):
+        messages = [
+            {"role": "user", "content": "u" * 9000},
+            {"role": "assistant", "content": "a" * 9000, "reasoning_content": "r" * 9000},
+            {"role": "tool", "name": "read_file", "content": "t" * 9000},
+        ]
+        self.assertTrue(_compress(messages))
+        self.assertEqual(messages[0]["content"], "u" * 9000)
+        self.assertEqual(messages[1]["content"], "a" * 9000)
+        self.assertEqual(messages[1]["reasoning_content"], "r" * 9000)
+        self.assertEqual(messages[2]["content"], "t" * 4096 + "[... tool result middle pruned ...]" + "t" * 1024)
+        self.assertFalse(_compress(messages))
+
+    def test_tail_walk_back_and_tool_group(self):
+        context = Context()
+        messages = [
+            {"role": "system", "content": "s" * 1200},
+            {"role": "user", "content": "u" * 6000},
+            {
+                "role": "assistant",
+                "content": "",
+                "reasoning_content": "",
+                "tool_calls": [
+                    {
+                        "id": "c1",
+                        "type": "function",
+                        "function": {"name": "read_file", "arguments": "a" * 6000},
+                    }
+                ],
+            },
+            {"role": "tool", "tool_call_id": "c1", "name": "read_file", "content": "r" * 1000},
+            {"role": "user", "content": "latest"},
+            {"role": "assistant", "content": "done", "reasoning_content": ""},
+        ]
+        prefix, tail = context._prefix_and_tail(messages, 1600)
+        self.assertEqual([m["role"] for m in prefix], ["user"])
+        self.assertEqual([m["role"] for m in tail], ["assistant", "tool", "user", "assistant"])
+
+    def test_empty_prefix_and_small_prefix_do_not_summarize(self):
+        with tempfile.TemporaryDirectory() as directory:
+            session = Session(Path(directory))
+            session.add_user("x" * 36000)
+            session.save()
+            context = Context()
+            sink = Sink()
+            client = ScriptedClient([])
+            context.fit(session, 10_000, client, sink)
+            self.assertEqual(client.seen, [])
+            self.assertFalse(any("Summarizing" in line for line in sink.statuses))
+        with tempfile.TemporaryDirectory() as directory:
+            session = Session(Path(directory))
+            session.add_user("x" * 1000)
+            session.add_assistant("ok", "", [])
+            session.add_user("y" * 30000)
+            session.save()
+            context = Context()
+            sink = Sink()
+            client = ScriptedClient([])
+            context.fit(session, 10_000, client, sink)
+            self.assertEqual(client.seen, [])
+            self.assertFalse(any("Summarizing" in line for line in sink.statuses))
+
+    def test_summary_truncates_and_handles_empty_reply(self):
+        with tempfile.TemporaryDirectory() as directory:
+            session = Session(Path(directory))
+            session.add_user("x" * 40000)
+            session.add_assistant("ok", "", [])
+            session.add_user("latest")
+            session.save()
+            context = Context()
+            sink = Sink()
+            client = ScriptedClient([answer("z" * 9000)])
+            context.fit(session, 10_000, client, sink)
+            self.assertEqual(
+                session.messages[1]["content"],
+                "Earlier conversation, summarized:\n" + "z" * 8000 + "\n…[summary truncated]",
+            )
+        with tempfile.TemporaryDirectory() as directory:
+            session = Session(Path(directory))
+            session.add_user("x" * 40000)
+            session.add_assistant("ok", "", [])
+            session.add_user("latest")
+            session.save()
+            context = Context()
+            sink = Sink()
+            client = ScriptedClient([answer("   ")])
+            context.fit(session, 10_000, client, sink)
+            self.assertEqual(
+                session.messages[1]["content"],
+                "Earlier conversation, summarized:\nEarlier turns were removed to fit the context window.",
+            )
+
+    def test_summary_source_is_capped_by_the_window(self):
+        with tempfile.TemporaryDirectory() as directory:
+            session = Session(Path(directory))
+            session.add_user("x" * 10000)
+            session.add_assistant("ok", "", [])
+            session.add_user("latest")
+            session.save()
+            context = Context()
+            sink = Sink()
+            client = ScriptedClient([answer("ok")])
+            context.fit(session, 2_000, client, sink)
+            source = client.seen[0]["messages"][1]["content"]
+            self.assertEqual(len(source), 5408 + len("\n…[truncated]"))
+            self.assertTrue(source.endswith("\n…[truncated]"))
+
+    def test_summary_never_grows_the_prefix(self):
+        with tempfile.TemporaryDirectory() as directory:
+            session = Session(Path(directory))
+            session.add_user("x" * 2000)
+            session.add_assistant("ok", "", [])
+            session.add_user("y" * 30000)
+            session.save()
+            context = Context()
+            sink = Sink()
+            client = ScriptedClient([answer("z" * 8000)])
+            before = transcript_chars(session.messages)
+            context.fit(session, 10_000, client, sink)
+            self.assertLessEqual(transcript_chars(session.messages), before)
+            self.assertTrue(session.messages[1]["content"].endswith("\n…[summary truncated]"))
+
+    def test_discard_groups_tool_calls_with_results(self):
+        with tempfile.TemporaryDirectory() as directory:
+            session = Session(Path(directory))
+            session.add_user("x" * 40000)
+            calls = [
+                {"id": f"c{i}", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}
+                for i in range(10)
+            ]
+            session.add_assistant("", "", calls)
+            for i in range(10):
+                session.add_tool(f"c{i}", "read_file", "y" * 40000)
+            session.add_user("latest")
+            session.save()
+            context = Context()
+            sink = Sink()
+            client = ScriptedClient([ChatError("boom")])
+            context.fit(session, 10_000, client, sink)
+            self.assertEqual([m["role"] for m in session.messages], ["system", "user", "user"])
+            self.assertEqual(
+                session.messages[1]["content"],
+                "Earlier turns were removed to fit the context window.",
+            )
+            self.assertEqual(session.messages[2]["content"], "latest")
+
+    def test_discard_drops_old_turns_when_the_live_turn_is_over_trigger(self):
+        with tempfile.TemporaryDirectory() as directory:
+            session = Session(Path(directory))
+            session.add_user("x" * 4000)
+            session.add_assistant("old", "", [])
+            session.add_user("y" * 36000)
+            session.save()
+            context = Context()
+            sink = Sink()
+            client = ScriptedClient([ChatError("boom")])
+            context.fit(session, 10_000, client, sink)
+            self.assertEqual([m["role"] for m in session.messages], ["system", "user", "assistant", "user"])
+            self.assertEqual(
+                session.messages[1]["content"],
+                "Earlier turns were removed to fit the context window.",
+            )
+            self.assertEqual(session.messages[-1]["content"], "y" * 36000)
+            self.assertTrue(any("Discarded earlier turns." in line for line in sink.statuses))
+
+    def test_live_turn_over_window_is_reported(self):
+        with tempfile.TemporaryDirectory() as directory:
+            session = Session(Path(directory))
+            session.add_user("x" * 40000)
+            session.save()
+            context = Context()
+            sink = Sink()
+            client = ScriptedClient([])
+            context.fit(session, 10_000, client, sink)
+            self.assertEqual(client.seen, [])
+            self.assertTrue(
+                any("The latest turn alone exceeds the context window." in line for line in sink.statuses)
+            )
+            self.assertEqual(session.messages[1]["content"], "x" * 40000)
+
+    def test_nudge_is_not_the_protected_suffix(self):
+        with tempfile.TemporaryDirectory() as directory:
+            session = Session(Path(directory))
+            session.add_user("x" * 40000)
+            session.add_assistant("old", "", [])
+            session.add_user("please refactor the parser " + "detail " * 4400)
+            session.add_assistant("working", "", [])
+            session.add_user(TODO_NUDGE_PREFIX + " Continue the work.\n- [in_progress] parser")
+            session.add_assistant("done", "", [])
+            session.save()
+            context = Context()
+            sink = Sink()
+            client = ScriptedClient([ChatError("boom")])
+            context.fit(session, 10_000, client, sink)
+            self.assertEqual(
+                session.messages[1]["content"],
+                "Earlier turns were removed to fit the context window.",
+            )
+            self.assertTrue(session.messages[3]["content"].startswith("please refactor the parser"))
+            self.assertTrue(session.messages[5]["content"].startswith(TODO_NUDGE_PREFIX))
+
+    def test_ratio_is_learned_and_summary_does_not_update_it(self):
+        context = Context()
+        context.observe([{"role": "user", "content": "x" * 10000}], {"prompt_tokens": 1000})
+        self.assertAlmostEqual(context.ratio, 0.1)
+        with tempfile.TemporaryDirectory() as directory:
+            session = Session(Path(directory))
+            session.add_user("x" * 100000)
+            session.add_assistant("ok", "", [])
+            session.add_user("latest")
+            session.save()
+            sink = Sink()
+            client = ScriptedClient(
+                [Completion(content="summary", reasoning_content="", tool_calls=[], usage={"prompt_tokens": 99999})]
+            )
+            context.fit(session, 10_000, client, sink)
+            self.assertAlmostEqual(context.ratio, 0.1)
+
+    def test_transcript_chars_counts_images_and_tool_calls(self):
+        self.assertEqual(
+            transcript_chars([{"role": "user", "content": "hi", "images": ["a", "b"]}]),
+            2 + 4096 * 2,
+        )
+        self.assertEqual(
+            transcript_chars(
+                [
+                    {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [{"function": {"name": "read_file", "arguments": "{}"}}],
+                    }
+                ]
+            ),
+            len("read_file") + 2,
+        )
+        self.assertEqual(
+            transcript_chars([{"role": "tool", "name": "read_file", "content": "ok"}]),
+            2 + len("read_file"),
+        )
+        self.assertEqual(transcript_chars([{"role": "user", "content": None}]), 0)
+
+    def test_window_zero_disables_maintenance(self):
+        with tempfile.TemporaryDirectory() as directory:
+            session = Session(Path(directory))
+            session.add_user("x" * 40000)
+            session.save()
+            context = Context()
+            sink = Sink()
+            client = ScriptedClient([])
+            context.fit(session, 0, client, sink)
+            self.assertEqual(sink.statuses, [])
+            self.assertEqual(client.seen, [])
+            self.assertEqual(session.messages[1]["content"], "x" * 40000)
+
+    def test_agent_fits_before_each_step(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory).resolve()
+            session = Session(workspace)
+            session.add_user("x" * 40000)
+            session.add_assistant("ok", "", [])
+            session.save()
+            sink = Sink()
+            client = ScriptedClient([answer("summary"), answer("done")])
+            provider = Provider("home", "http://127.0.0.1:9/v1", "test", 10_000, "", {})
+            agent = Agent(
+                provider=provider,
+                session=session,
+                toolbox=Toolbox(workspace, confirm=lambda command: True, decisions=session.decisions),
+                client=client,
+                sink=sink,
+                max_steps=4,
+            )
+            self.assertEqual(agent.ask("latest"), "done")
+            self.assertTrue(any("Summarizing earlier turns." in line for line in sink.statuses))
+            stored = [
+                json.loads(line)
+                for line in (workspace / ".foo-ai" / "session.jsonl").read_text(encoding="utf-8").splitlines()
+            ]
+            self.assertEqual(stored[1]["content"], "Earlier conversation, summarized:\nsummary")
+            self.assertEqual(stored[-1]["content"], "done")
+
+    def test_agent_retries_once_after_a_context_length_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory).resolve()
+            session = Session(workspace)
+            session.add_user("x" * 1000)
+            session.add_assistant("old", "", [])
+            session.save()
+            sink = Sink()
+            client = ScriptedClient(
+                [ChatError("This model's maximum context length is 10000 tokens"), answer("done")]
+            )
+            provider = Provider("home", "http://127.0.0.1:9/v1", "test", 10_000, "", {})
+            agent = Agent(
+                provider=provider,
+                session=session,
+                toolbox=Toolbox(workspace, confirm=lambda command: True, decisions=session.decisions),
+                client=client,
+                sink=sink,
+                max_steps=4,
+            )
+            self.assertEqual(agent.ask("y" * 30000), "done")
+            self.assertEqual(len(client.seen), 2)
+            self.assertTrue(any("Discarded earlier turns." in line for line in sink.statuses))
+            stored = [
+                json.loads(line)
+                for line in (workspace / ".foo-ai" / "session.jsonl").read_text(encoding="utf-8").splitlines()
+            ]
+            self.assertEqual(stored[1]["content"], "Earlier turns were removed to fit the context window.")
+
+    def test_agent_does_not_retry_other_errors(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory).resolve()
+            session = Session(workspace)
+            session.add_user("x" * 1000)
+            session.add_assistant("old", "", [])
+            session.save()
+            sink = Sink()
+            client = ScriptedClient([ChatError("HTTP 500 from http://x: boom")])
+            provider = Provider("home", "http://127.0.0.1:9/v1", "test", 10_000, "", {})
+            agent = Agent(
+                provider=provider,
+                session=session,
+                toolbox=Toolbox(workspace, confirm=lambda command: True, decisions=session.decisions),
+                client=client,
+                sink=sink,
+                max_steps=4,
+            )
+            with self.assertRaises(ChatError):
+                agent.ask("y" * 30000)
+            self.assertEqual(len(client.seen), 1)
+
 
 class AgentTests(unittest.TestCase):
     def _agent(self, rounds, max_steps=16, yes=True):
@@ -2333,6 +2690,65 @@ class AgentTests(unittest.TestCase):
             max_steps=max_steps,
         )
         return agent, session, sink, client, workspace
+
+    def test_rate_and_output_limits_preserve_history(self):
+        for error in (
+            "HTTP 429 from http://x: per-minute token limit exceeded",
+            "HTTP 429 from http://x: too many tokens per minute",
+            "HTTP 429 from http://x: rate exceeded for maximum context length",
+            "Maximum number of tokens for output exceeded",
+        ):
+            with self.subTest(error=error):
+                agent, session, sink, client, workspace = self._agent([ChatError(error)])
+                agent.provider.context_window = 10_000
+                session.add_user("x" * 24_000)
+                session.add_assistant("old", "", [])
+                with self.assertRaises(ChatError) as caught:
+                    agent.ask("latest")
+                self.assertEqual(str(caught.exception), error)
+                self.assertEqual(len(client.seen), 1)
+                saved = Session(workspace)
+                saved.load()
+                self.assertEqual(saved.messages, client.seen[0]["messages"])
+
+    def test_context_rejection_below_half_window_retries_with_less_history(self):
+        agent, session, sink, client, workspace = self._agent(
+            [ChatError("context_length_exceeded"), answer("done")]
+        )
+        session.add_user("x" * 16_000)
+        session.add_assistant("old", "", [])
+        self.assertEqual(agent.ask("latest"), "done")
+        self.assertEqual(len(client.seen), 2)
+        first, retry = [call["messages"] for call in client.seen]
+        self.assertLess(transcript_chars(retry), transcript_chars(first))
+        self.assertEqual(retry[-1], first[-1])
+
+    def test_context_rejection_does_not_replace_short_history_with_a_longer_marker(self):
+        agent, session, sink, client, workspace = self._agent([ChatError("context_length_exceeded")])
+        session.add_user("hi")
+        session.add_assistant("hello", "", [])
+        with self.assertRaises(ChatError):
+            agent.ask("latest")
+        self.assertEqual(len(client.seen), 1)
+        self.assertEqual(session.messages, client.seen[0]["messages"])
+
+    def test_context_length_hints(self):
+        for text in (
+            "This model's maximum context length is 10000 tokens",
+            "context_length_exceeded",
+            "context length exceeded",
+            "input length exceeds the context length",
+            "prompt is too long: 210000 tokens > 200000 maximum",
+            "too many tokens in the prompt",
+        ):
+            self.assertTrue(_context_length_error(ChatError(text)), text)
+        for text in (
+            "HTTP 429 from http://x: per-minute token limit exceeded",
+            "HTTP 429 from http://x: too many tokens per minute",
+            "HTTP 429 from http://x: rate exceeded for maximum context length",
+            "Maximum number of tokens for output exceeded",
+        ):
+            self.assertFalse(_context_length_error(ChatError(text)), text)
 
     def test_empty_limit_and_tool_round(self):
         agent, session, sink, client, workspace = self._agent([])

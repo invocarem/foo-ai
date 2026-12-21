@@ -60,11 +60,17 @@ Other messages stay as they are, including `reasoning_content`. If no tool resul
 
 The 20,000-character cap applied when a tool runs is unchanged. Compression is an additional cut, and only after the trigger.
 
+## Live turn too large
+
+The protected suffix is the latest user message that is not a todo nudge through the end. If the system message plus that suffix estimates at least the context window, no earlier turn can be dropped to make the request fit. Print `The latest turn alone exceeds the context window.` on standard error, skip the summary and the discard, and send the transcript as it is.
+
 ## One summary
 
 If the transcript is still at least the trigger, choose the prefix to summarize.
 
 The tail starts as the latest user message through the end. A transcript with no user message, or whose latest user message is the first message after a leading system message with nothing before it, has an empty prefix. A long first request is not summarized.
+
+An internal todo nudge is not a user turn. The todo continuation prompt starts with `[todo] Your task list still has open items.`, and the latest user message that does not start with that prefix is the one that anchors the tail. A transcript whose only user messages are nudges falls back to the latest nudge.
 
 If the tail's estimate is at most the tail budget, walk backward one message at a time and include it while the tail's estimate stays at most the budget. Then, while the tail starts on a tool message and an earlier message still sits after the system message, include that earlier message too, even when the tail then exceeds the budget. This keeps an assistant tool call with its results.
 
@@ -94,7 +100,7 @@ Build that user content from the prefix just chosen, after compression:
    - A tool message is `[tool {name}] {content}`.
    - An assistant message is `[assistant] {content}`. When it has tool calls, append a newline and `[called {names}]` after non-empty content. When the content is empty, the block is `[assistant] [called {names}]`. Names are comma-separated, and empty names are left out.
    - Any other role is `[{role}] {content}`.
-4. If the joined text is longer than 40,000 characters, keep the first 40,000 and append a newline and `…[truncated]`.
+4. Cap the joined text at `min(40,000, max(200, int((context_window * 7 // 10) / ratio) - len(SUMMARY_PROMPT)))` characters, so the summary request and its reply fit the window. If the text is longer than that cap, keep the first `cap` characters and append a newline and `…[truncated]`.
 
 A prefix that read a file and then asked to continue renders as:
 
@@ -105,7 +111,9 @@ A prefix that read a file and then asked to continue renders as:
 [tool read_file] body
 ```
 
-Store the summary as a user message placed where the prefix was. The system prompt stays message 0. The tail stays as it was. Strip the summary text. If it is empty, use `Earlier turns were removed to fit the context window.` If the stripped text is longer than 8,000 characters, keep the first 8,000 and append a newline and `…[summary truncated]`. The 8,000-character cap does not include the lead-in. The stored content is:
+Store the summary as a user message placed where the prefix was. The system prompt stays message 0. The tail stays as it was. Strip the summary text. If it is empty, use `Earlier turns were removed to fit the context window.`
+
+The summary is at most half the prefix it replaces. Let `room = prefix_chars // 2 - len("Earlier conversation, summarized:\n") - len("\n…[summary truncated]")`, where `prefix_chars` is the character size of the prefix. If `room` is not positive, do not summarize. Otherwise cap the stripped text at `min(8,000, room)` characters: if it is longer, keep the first `min(8,000, room)` characters and append a newline and `…[summary truncated]`. The cap does not include the lead-in. The stored content is:
 
 ```text
 Earlier conversation, summarized:
@@ -118,9 +126,9 @@ The summary model's own assistant message is not stored. Only this user message 
 
 Discard only when the estimate is still at least the hard ceiling. Below that ceiling a failed or skipped summary leaves the compressed transcript in place, and that is what is sent.
 
-The protected suffix is the latest user message through the end. If there is no user message, do not discard. If the system message plus that suffix already estimates at least the trigger, do not discard: dropping earlier turns cannot put this request under the trigger, and the live turn is sent as it is.
+The protected suffix is the latest user message that is not a todo nudge through the end. If there is no user message, do not discard. If the system message plus that suffix already estimates at least the context window, the live turn alone does not fit; print `The latest turn alone exceeds the context window.` on standard error and send the transcript as it is.
 
-Otherwise group the messages after the system message and before the protected suffix. An assistant message with a `tool_calls` list takes the tool messages that follow it immediately. Every other message is its own group. Drop groups from oldest to newest. After the first drop, count the marker below in the estimate. Keep dropping while the estimate is at least the trigger and a group remains.
+Otherwise group the messages after the system message and before the protected suffix. An assistant message with a `tool_calls` list takes the tool messages that follow it immediately. Every other message is its own group. Drop groups from oldest to newest. After the first drop, count the marker below in the estimate. Keep dropping while the estimate is at least the target and a group remains. The target is the trigger when the system message plus the protected suffix estimates under the trigger, and the hard ceiling when it does not: a live turn that is already at or over the trigger still drops earlier turns until the request fits under the hard ceiling.
 
 If nothing was dropped, send the transcript unchanged. If something was dropped, save this user message where the dropped groups were, print `Discarded earlier turns.` on standard error, and send the result:
 
@@ -128,4 +136,12 @@ If nothing was dropped, send the transcript unchanged. If something was dropped,
 {"role": "user", "content": "Earlier turns were removed to fit the context window."}
 ```
 
-Groups that were not dropped stay, in order, after that marker. The protected suffix stays. A result that is still at least the trigger, because the marker itself pushed it over after the last group was dropped, is still saved and sent.
+Groups that were not dropped stay, in order, after that marker. The protected suffix stays. A result that is still at least the target, because the marker itself pushed it over after the last group was dropped, is still saved and sent.
+
+## Provider rejects the request as too long
+
+When a provider reports a context overflow (for example, `context_length_exceeded` or `prompt is too long`), retry once with a shorter transcript. HTTP 429, rate limits, and generic token limits do not trigger a discard.
+
+The estimate can be too low, so drop at least one old group even if the estimate is already below half the window. Continue until the estimate is below half the window and the transcript including the discard marker is smaller, or no groups remain. If the transcript cannot shrink, leave it unchanged and propagate the error.
+
+Before the retry, save the shorter session, print `Discarded earlier turns.` on standard error, and raise the ratio to `min(2, max(ratio, context_window / character_size * 1.1))`. If the retry fails, propagate the error.

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from foo_ai.client import ChatError
-from foo_ai.context import Context
+from foo_ai.context import Context, TODO_NUDGE_PREFIX
 from foo_ai.skill import render_inline, run_subagent
 from foo_ai.tools import ASK_DISMISSED, ASK_NO_USER, ASK_SKIPPED
 from foo_ai.usage import format_usage_line, parse_usage
@@ -11,12 +11,29 @@ from foo_ai.vision import ToolResult
 
 _STOP = "Stopped: tool-call limit reached before a final answer."
 _NUDGE_LIMIT = 2
+_CONTEXT_ERROR_HINTS = (
+    "context_length_exceeded",
+    "maximum context length",
+    "context length exceeded",
+    "exceeds the context length",
+    "exceeds the context window",
+    "context window exceeded",
+    "prompt is too long",
+    "too many tokens in the prompt",
+)
+
+
+def _context_length_error(exc: ChatError) -> bool:
+    text = str(exc).lower()
+    if text.startswith("http 429") or "rate limit" in text:
+        return False
+    return any(hint in text for hint in _CONTEXT_ERROR_HINTS)
 
 
 def todo_nudge(items: list[dict]) -> str:
     lines = "\n".join(f"- [{item['status']}] {item['content']}" for item in items)
     return (
-        "[todo] Your task list still has open items. Continue the work, update the list with todo_write, "
+        TODO_NUDGE_PREFIX + " Continue the work, update the list with todo_write, "
         "and do not give the final answer until every item is completed or you have removed it. "
         "If an open item is a decision only the user can make, call ask instead of assuming an answer.\n"
         + lines
@@ -109,14 +126,7 @@ class Agent:
         self.session.save()
         schemas = self.toolbox.schemas()
         for _ in range(self.max_steps):
-            self.context.fit(
-                self.session,
-                self.provider.context_window,
-                self.client,
-                self.sink,
-            )
-            sent = list(self.session.messages)
-            completion = self.client.complete(self.session.messages, schemas, self.sink)
+            sent, completion = self._complete(schemas)
             self.context.observe(sent, completion.usage)
             self._report_usage(completion.usage)
             self.session.add_assistant(
@@ -156,7 +166,7 @@ class Agent:
             self.sink.content(_STOP)
         return _STOP
 
-    def _closing_answer(self) -> str:
+    def _complete(self, schemas):
         self.context.fit(
             self.session,
             self.provider.context_window,
@@ -164,7 +174,19 @@ class Agent:
             self.sink,
         )
         sent = list(self.session.messages)
-        completion = self.client.complete(self.session.messages, None, self.sink)
+        try:
+            completion = self.client.complete(sent, schemas, self.sink)
+        except ChatError as exc:
+            if not _context_length_error(exc):
+                raise
+            if not self.context.force_discard(self.session, self.provider.context_window, self.sink):
+                raise
+            sent = list(self.session.messages)
+            completion = self.client.complete(sent, schemas, self.sink)
+        return sent, completion
+
+    def _closing_answer(self) -> str:
+        sent, completion = self._complete(None)
         self.context.observe(sent, completion.usage)
         self._report_usage(completion.usage)
         if completion.tool_calls and not completion.content.strip():
