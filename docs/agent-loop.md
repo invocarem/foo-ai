@@ -94,10 +94,12 @@ Interactive commands, compared after strip:
 | `/reset` | Archive the session file and start a new conversation. See [Session](session.md). A background command keeps running. |
 | `/jobs` and `/jobs bg-1` | List background commands. See [Tools](tools.md). |
 | `/stop` and `/stop bg-1` | Stop or clear background commands. See [Tools](tools.md). |
+| `/pwd` | Print the resolved workspace path. |
+| `/status` | Print the resolved workspace path, then `{provider name} · {model}`, then `Branch {branch}` when the workspace is on a branch. |
 | `/<skill>` and `/<skill> arguments` | Run a loaded skill. See [Skills](skills.md). The first token must be the slash name. |
 | empty line | Ignored. `ask` is not called. |
 
-Anything else, including `/reset now`, is a user message. A `/jobs` or `/stop` line is the command in the table even when it carries an id, so it is not a user message. A one-shot prompt is always a user message, including when it begins with `/review`, `/jobs`, or `/stop`.
+Anything else, including `/reset now`, `/pwd now`, and `/status now`, is a user message. A `/jobs` or `/stop` line is the command in the table even when it carries an id, so it is not a user message. A one-shot prompt is always a user message, including when it begins with `/review`, `/jobs`, or `/stop`.
 
 At a shell confirmation, `a` or `all` approves that command and every later shell command in the current request, including a background start. The next request asks again. A stop does not ask. See [Tools](tools.md).
 
@@ -135,9 +137,9 @@ Startup order, after MCP connect:
 2. The session note, only when load or a broken file produced one.
 3. `Foo AI · {provider name} · {model}` on standard output.
 4. One MCP line per enabled server, on standard output. Disabled servers print nothing. See [MCP](mcp.md).
-5. Interactive only: `Workspace {resolved path}` and then `/exit to quit, /reset to clear the conversation, /jobs to list background commands, /stop to stop one.` The path uses the platform's usual string form. When at least one skill is loaded, print `Skills: /explore, /review.` on the next line, with every loaded slash name in catalog order. A one-shot run does not print these lines.
+5. Interactive only: `Workspace {resolved path}` and then `/exit to quit, /reset to clear the conversation, /jobs to list background commands, /stop to stop one, /pwd to print the workspace path, /status to show the provider, model and branch.` The path uses the platform's usual string form. When at least one skill is loaded, print `Skills: /explore, /review.` on the next line, with every loaded slash name in catalog order. A one-shot run does not print these lines.
 
-The interactive prompt is a newline, then `> `.
+The interactive prompt is a newline, then `> `. When the display is off in an interactive session, the prompt is a newline, `[{workspace path}]`, a newline, then `> `. See [Terminal display](#terminal-display).
 
 A settings notice prints on standard error before the MCP servers start: a settings file that cannot be parsed prints its message once, whether or not a notification or a channel is on, and the launch continues with no stored `[cli]` options, no notification, and no channel. With notifications on, a file that parsed but stores no valid topic prints `notification has no topic`. See [Notification](notification.md). With a channel url from the flag or the table on an interactive run, a URL that fails the check prints `channel url must start with http:// or https://`, and a missing token prints `channel has no token`. See [Channel](channel.md).
 
@@ -158,6 +160,7 @@ In the table below, `--show-thinking`, `--verbose`, and `--yes` mean the option 
 | Result of `edit_file` and `write_file` | Standard output, always. |
 | Result of a successful `shell` background start or stop | Standard output, always. A foreground `shell` result uses the `← shell` line below. |
 | `/jobs` and `/stop` | Standard output. See [Tools](tools.md). |
+| `/pwd` and `/status` | Standard output. See the interactive commands table. |
 | Full result of any tool | Standard output, with `--verbose`. |
 | `← {tool name} ({N} chars)` | Standard output for the other tools when `--verbose` is off. `N` is the character length of the result string. A successful `shell` background start or stop is the full result above, not this line. |
 | `\nCompressed old tool results.` | Standard error, when compression rewrites at least one stored tool result. |
@@ -172,3 +175,21 @@ In the table below, `--show-thinking`, `--verbose`, and `--yes` mean the option 
 After a successful one-shot answer or a successful interactive answer, print one extra newline on standard output. A failure prints on standard error and does not add that extra stdout newline.
 
 Context in that usage line is the round's input tokens against the provider context window. The two totals are that round's input tokens and output tokens. Cache is the share of input tokens served from the prompt cache, and it is omitted when the server does not report cache fields. A round with no usage object prints nothing. The formula is in [Provider](provider.md).
+
+## Terminal display
+
+An interactive session with a workspace keeps a context bar when standard input and standard output are a terminal. On Windows, Git Bash hands a native program MSYS pty pipes instead of a console, named like `\msys-<id>-pty3-to-master-nat`; those count as a terminal even though `isatty` is false. A pipe, a redirect, and a one-shot run have no display.
+
+The display is off when `TERM` is `dumb`, or when `FOO_AI_SIMPLE_PROMPT` is set to a value other than empty, `0`, or `false` (case-insensitive). On POSIX it is also off when `TERM` is unset. On Windows it is on for a console after VT processing is turned on, and for an MSYS pty pipe. When the display is off, an interactive session prints the simple prompt: a newline, `[{workspace path}]`, a newline, then `> `.
+
+When the display is on, the session pushes the tab title with `\033[22;0t\033]0;Foo AI - {name}\007`, where `name` is the workspace folder name, or the path when it has none, and pops it with `\033[23;0t` when the session ends. The path, the name, and the branch replace a non-printable character with `?`.
+
+The bottom row is row `rows`. Rows 1 to `rows - 1` are the scroll region, set with `\033[1;{rows-1}r`. A draw saves the cursor with `\0337`, clears the bottom row with `\033[{rows};1H\033[2K`, writes the line in reverse video as `\033[7m{line}\033[0m`, and restores the cursor with `\0338`. The first draw prints a newline and `\033[A` before that, so the row is made rather than overwritten. A draw after a resize clears the old row first with `\0337\033[r\033[{old};1H\033[2K\0338`, where `{old}` is the previous row number.
+
+The line is ` {path} | {branch} | {state}` when it fits in `columns - 1` columns, leaving the last column empty so the line never wraps. Otherwise the branch is dropped and the line is ` {path} | {state}`, with the path cut from the left to `…{tail}` to fit. When the state and the ellipsis do not fit beside a path, the line is ` {state}`. A wide or fullwidth character counts as two columns. The path is the resolved workspace path.
+
+`state` is `Ready` before the prompt and `Working` while a turn runs. On `Ready`, the branch is read with `git symbolic-ref --short -q HEAD` in the workspace with a one second timeout; a detached HEAD, a missing repository, a missing `git`, or a failure gives no branch.
+
+When the terminal is smaller than 12 columns or 4 rows, or its size cannot be read, the display is not drawn and the prompt falls back to the simple prompt. An MSYS pty pipe does not answer `os.get_terminal_size`; the size is read with `stty size` over standard input instead.
+
+On a Windows console, after console input, a cursor on the bottom row is moved back to the bottom margin with `\033[{rows-1};1H` and one line feed.

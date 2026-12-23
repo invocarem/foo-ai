@@ -15,6 +15,7 @@ foo_ai/__init__.py      # __version__ = "0.1.0"
 foo_ai/__main__.py      # calls main and raises SystemExit
 foo_ai/prompt.py        # the system prompt text
 foo_ai/cli.py           # arguments, printing, prompts, process exit codes
+foo_ai/terminal.py      # the interactive tab title and bottom row
 foo_ai/agent.py         # the step loop
 foo_ai/client.py        # HTTP, SSE, stored assistant messages
 foo_ai/config.py        # providers and MCP tables

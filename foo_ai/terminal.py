@@ -1,5 +1,6 @@
 """Workspace context for interactive terminals only."""
 
+import ctypes
 import os
 import subprocess
 import sys
@@ -7,12 +8,21 @@ import unicodedata
 from contextlib import contextmanager
 from pathlib import Path
 
+_ELLIPSIS = "…"
+
 
 def _safe(text: str) -> str:
     return "".join(c if c.isprintable() else "?" for c in text)
 
 
-def _branch(workspace: Path) -> str:
+def _flag(name: str) -> bool:
+    """Whether an environment variable is set to a true value."""
+    return os.environ.get(name, "").strip().lower() not in {"", "0", "false"}
+
+
+def _branch(workspace: Path | None) -> str:
+    if workspace is None:
+        return ""
     try:
         result = subprocess.run(
             ["git", "symbolic-ref", "--short", "-q", "HEAD"],
@@ -29,21 +39,24 @@ def _width(text: str) -> int:
 
 
 def _line(path: str, branch: str, state: str, columns: int) -> str:
-    # Leave the last column empty to avoid wrapping. Prefer the directory.
+    # Leave the last column empty to avoid wrapping. Keep the state, then the
+    # end of the directory.
     room = columns - 1
     if branch and _width(f" {path} | {branch} | {state}") <= room:
         return f" {path} | {branch} | {state}"
-    suffix = f" | {state}" if room >= 24 else ""
-    budget = room - 1 - len(suffix)
+    suffix = f" | {state}"
+    budget = room - 1 - _width(suffix)
+    if budget < _width(_ELLIPSIS):
+        return f" {state}" if _width(f" {state}") <= room else ""
     if _width(path) > budget:
         tail = ""
-        remaining = budget - 3
+        remaining = budget - _width(_ELLIPSIS)
         for c in reversed(path):
             remaining -= _width(c)
             if remaining < 0:
                 break
             tail = c + tail
-        path = "..." + tail
+        path = _ELLIPSIS + tail
     return f" {path}{suffix}"
 
 
@@ -59,9 +72,14 @@ def _tty() -> bool:
     return _is_pty(sys.stdin) and _is_pty(sys.stdout)
 
 
+def _parse_pipe_name(raw: bytes) -> str:
+    """The name in a ``FILE_NAME_INFO`` buffer: a DWORD byte count, then UTF-16."""
+    length = int.from_bytes(raw[:4], "little")
+    return raw[4 : 4 + length].decode("utf-16-le", "replace")
+
+
 def _pipe_name(handle: int) -> str:
     """The name behind a Windows pipe handle, or ``""`` when it has none."""
-    import ctypes
     from ctypes import wintypes
 
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -70,13 +88,17 @@ def _pipe_name(handle: int) -> str:
     ]
     kernel.GetFileInformationByHandleEx.restype = wintypes.BOOL
     buffer = ctypes.create_string_buffer(2048)
-    # FileNameInfo is 2; the buffer starts with a DWORD byte count.
+    # FileNameInfo is 2.
     if not kernel.GetFileInformationByHandleEx(
         ctypes.c_void_p(handle), 2, buffer, len(buffer)
     ):
         return ""
-    length = ctypes.c_uint32.from_buffer(buffer).value
-    return buffer.raw[4 : 4 + length].decode("utf-16-le", "replace")
+    return _parse_pipe_name(buffer.raw)
+
+
+def _is_pty_name(name: str) -> bool:
+    """Whether a pipe name is the MSYS pty pair Git Bash hands out."""
+    return "-pty" in name and "-master" in name
 
 
 def _is_pty(stream) -> bool:
@@ -96,8 +118,7 @@ def _is_pty(stream) -> bool:
         handle = msvcrt.get_osfhandle(stream.fileno())
     except (OSError, ValueError):
         return False
-    name = _pipe_name(handle)
-    return "-pty" in name and "-master" in name
+    return _is_pty_name(_pipe_name(handle))
 
 
 def _terminal_size():
@@ -133,7 +154,6 @@ def _console_row():
     """The Windows console cursor row inside the viewport, 1-based, or None."""
     if os.name != "nt":
         return None
-    import ctypes
     import msvcrt
 
     class _Coord(ctypes.Structure):
@@ -167,16 +187,28 @@ def _console_row():
     return info.dwCursorPosition.Y - info.srWindow.Top + 1
 
 
+def _vt_mode(kernel, handle) -> int | None:
+    """Turn on VT processing on a console handle; return the previous mode.
+
+    ``None`` means the handle is not a console or refuses VT processing.
+    """
+    mode = ctypes.c_ulong()
+    if not kernel.GetConsoleMode(handle, ctypes.byref(mode)):
+        return None
+    if not kernel.SetConsoleMode(handle, mode.value | 0x0004):  # VT processing
+        return None
+    return mode.value
+
+
 @contextmanager
 def _virtual_terminal():
-    if os.environ.get("TERM") == "dumb" or os.environ.get("FOO_AI_SIMPLE_PROMPT"):
+    if os.environ.get("TERM") == "dumb" or _flag("FOO_AI_SIMPLE_PROMPT"):
         yield False
         return
     if os.name != "nt":
         yield bool(os.environ.get("TERM"))
         return
 
-    import ctypes
     import msvcrt
 
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -188,15 +220,12 @@ def _virtual_terminal():
         handle = ctypes.c_void_p(msvcrt.get_osfhandle(sys.stdout.fileno()))
     except (OSError, ValueError):
         handle = None
-    mode = ctypes.c_ulong()
-    if handle is not None and kernel.GetConsoleMode(handle, ctypes.byref(mode)):
-        if not kernel.SetConsoleMode(handle, mode.value | 0x0004):  # VT processing
-            yield False
-            return
+    previous = None if handle is None else _vt_mode(kernel, handle)
+    if previous is not None:
         try:
             yield True
         finally:
-            kernel.SetConsoleMode(handle, mode.value)
+            kernel.SetConsoleMode(handle, previous)
         return
     # Not a Windows console: Git Bash gives a native program an MSYS pty
     # pipe, which mintty renders like any ANSI terminal.
@@ -206,7 +235,7 @@ def _virtual_terminal():
 class WorkspaceDisplay:
     def __init__(self, workspace: Path | None):
         self.workspace = workspace
-        self.path = _safe(str(workspace))
+        self.path = "" if workspace is None else _safe(str(workspace))
         self.interactive = workspace is not None and _tty()
         self.enabled = False
         self.rows = 0
@@ -227,9 +256,13 @@ class WorkspaceDisplay:
                 print(f"\033[22;0t\033]0;Foo AI - {name}\007", end="", flush=True)
                 yield
             finally:
-                self._clear()
-                print("\033[23;0t", end="", flush=True)
-                self.enabled = False
+                try:
+                    self._clear()
+                finally:
+                    try:
+                        print("\033[23;0t", end="", flush=True)
+                    finally:
+                        self.enabled = False
 
     def _clear(self):
         if self.rows:

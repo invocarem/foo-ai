@@ -116,11 +116,11 @@ settings file that cannot be read prints its message instead, and leaves the
 console program quiet. Neither fails the run.
 
 A send that fails prints one line on standard error in the page's words,
-`notification failed: ...`. `/exit`, `/quit`, `/reset`, `/jobs`, and `/stop`
-send nothing. Ctrl-C during a request sends nothing for that ending. `--yes`
-and an `a`/`all` answer run a shell command without waiting, so they send no
-approval message, and a pipe instead of a terminal skips the approval and the
-question without sending either.
+`notification failed: ...`. `/exit`, `/quit`, `/reset`, `/jobs`, `/stop`, `/pwd`,
+and `/status` send nothing. Ctrl-C during a request sends nothing for that
+ending. `--yes` and an `a`/`all` answer run a shell command without waiting, so
+they send no approval message, and a pipe instead of a terminal skips the
+approval and the question without sending either.
 
 ## The POST
 

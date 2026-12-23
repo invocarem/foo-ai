@@ -218,8 +218,8 @@ The console program posts a `user` line when a prompt is about to run, an
 line when the turn fails, each with the name it holds. A program without a name
 posts no `name`, and the page shows those entries under `client (no name)`.
 Tool traces and reasoning stay on the console. A local command such as `/jobs`,
-`/reset`, or `/exit` is not posted. A post that fails prints the same
-`channel failed:` line as a poll and does not fail the turn.
+`/reset`, `/pwd`, `/status`, or `/exit` is not posted. A post that fails prints
+the same `channel failed:` line as a poll and does not fail the turn.
 
 ## The HTTP API
 

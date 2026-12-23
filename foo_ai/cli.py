@@ -321,7 +321,7 @@ def _run(args, workspace: Path) -> int:
         if args.prompt:
             return _one_shot(agent, " ".join(args.prompt), notifier)
         print(f"Workspace {workspace}", flush=True)
-        print("/exit to quit, /reset to clear the conversation, /jobs to list background commands, /stop to stop one.", flush=True)
+        print("/exit to quit, /reset to clear the conversation, /jobs to list background commands, /stop to stop one, /pwd to print the workspace path, /status to show the provider, model and branch.", flush=True)
         banner = skills_banner(skills)
         if banner:
             print(banner, flush=True)
@@ -777,7 +777,6 @@ def _prompt_loop(
                     for job_id, status in results:
                         print(f"{status} {job_id}", flush=True)
             continue
-        display.show("Working")
         matched = match_slash(command, agent.toolbox.skills)
         if matched is not None:
             name, arguments = matched
@@ -786,6 +785,7 @@ def _prompt_loop(
             failed = ""
             interrupted = False
             try:
+                display.show("Working")
                 outcome = agent.run_slash(command, name, arguments)
             except ChatError as exc:
                 sys.stderr.write(f"\n{exc}\n")
@@ -816,6 +816,7 @@ def _prompt_loop(
         failed = ""
         interrupted = False
         try:
+            display.show("Working")
             agent.ask(line)
         except ChatError as exc:
             sys.stderr.write(f"\n{exc}\n")

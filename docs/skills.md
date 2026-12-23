@@ -10,7 +10,7 @@ Built-in skills are `foo_ai/skills/<name>/SKILL.md` inside the package. Project 
 
 `Path.is_dir` and `Path.is_file` decide what is scanned, so a symlink to a skill directory is included. Directory names are visited in sorted order. Built-in directories are read first. A valid project skill then replaces the built-in with the same name. The catalog is sorted by name.
 
-A directory whose name is not a skill name is skipped. A skill name matches `^[a-z][a-z0-9]*(-[a-z0-9]+)*$` and is 1 to 64 characters. `exit`, `quit`, `reset`, `stop`, and `jobs` are reserved, because those slash commands are handled first.
+A directory whose name is not a skill name is skipped. A skill name matches `^[a-z][a-z0-9]*(-[a-z0-9]+)*$` and is 1 to 64 characters. `exit`, `quit`, `reset`, `stop`, `jobs`, `pwd`, and `status` are reserved, because those slash commands are handled first.
 
 ## Frontmatter
 
@@ -50,7 +50,7 @@ The path uses forward slashes. A built-in path looks like `foo_ai/skills/review/
 | `description`, `name`, `run`, or `task` is a list | `{key} must be a single line` |
 | `name` is missing | `name is required` |
 | `name` is not equal to the directory | `name does not match the directory` |
-| `name` is `exit`, `quit`, `reset`, `stop`, or `jobs` | `name is reserved` |
+| `name` is `exit`, `quit`, `reset`, `stop`, `jobs`, `pwd`, or `status` | `name is reserved` |
 | `description` is missing or blank | `description is required` |
 | `run` is not `inline` or `subagent` | `run must be inline or subagent` |
 | `tools` is a list, or is present and empty | `tools must be a comma-separated line` |
@@ -161,7 +161,7 @@ The child tool list is its allowed names, in built-in order. It does not include
 
 ## Slash commands
 
-In the interactive loop, after `/exit`, `/quit`, and `/reset`, a line whose first token is `/` plus a loaded skill name runs that skill. The remainder of the line, stripped, is the arguments. `/review now` passes `now`. A one-shot prompt is not a slash command; `foo-ai /review` is an ordinary user message.
+In the interactive loop, after `/exit`, `/quit`, `/reset`, `/jobs`, `/stop`, `/pwd`, and `/status`, a line whose first token is `/` plus a loaded skill name runs that skill. The remainder of the line, stripped, is the arguments. `/review now` passes `now`. A one-shot prompt is not a slash command; `foo-ai /review` is an ordinary user message.
 
 A subagent slash with an empty remainder uses `task` when the skill has one. `/review` passes `Review the uncommitted changes.` `/explore` has no task, so an empty remainder prints the error below with `explore` in place of `review`. When the remainder and `task` are both empty, print this line on standard error and do not change the session:
 

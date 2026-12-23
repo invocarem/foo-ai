@@ -382,7 +382,7 @@ class PackageTests(unittest.TestCase):
         self.assertIn("Foo AI · home · DeepSeek-V4.1-Flash-1017\n", result.stdout)
         self.assertIn("Workspace ", result.stdout)
         self.assertIn(
-            "/exit to quit, /reset to clear the conversation, /jobs to list background commands, /stop to stop one.\n",
+            "/exit to quit, /reset to clear the conversation, /jobs to list background commands, /stop to stop one, /pwd to print the workspace path, /status to show the provider, model and branch.\n",
             result.stdout,
         )
         self.assertIn("Skills: /explore, /review.\n", result.stdout)
@@ -5257,22 +5257,20 @@ class SkillTests(unittest.TestCase):
         self.assertIn("123", box.run("shell", {"command": command, "background": False}))
         self.assertEqual(box.run("edit_file", {}), "error: unknown tool 'edit_file'")
 
-    def test_stop_and_jobs_are_reserved(self):
-        for name in ("stop", "jobs"):
+    def test_slash_commands_are_reserved(self):
+        names = ("stop", "jobs", "pwd", "status")
+        for name in names:
             self._write_skill(
                 name,
                 f"---\nname: {name}\ndescription: Reserved.\nrun: inline\n---\n\nBody.\n",
             )
         catalog = load_skills(self.workspace)
         self.assertEqual([skill.name for skill in catalog.entries], ["explore", "review"])
-        self.assertIn(
-            "Skill skipped: .foo-ai/skills/jobs/SKILL.md: name is reserved\n",
-            catalog.skipped,
-        )
-        self.assertIn(
-            "Skill skipped: .foo-ai/skills/stop/SKILL.md: name is reserved\n",
-            catalog.skipped,
-        )
+        for name in names:
+            self.assertIn(
+                f"Skill skipped: .foo-ai/skills/{name}/SKILL.md: name is reserved\n",
+                catalog.skipped,
+            )
 
     def test_subagent_stays_out_of_the_parent_session(self):
         agent, session, sink, client, catalog = self._agent(
