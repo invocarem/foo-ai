@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from foo_ai.client import ChatError
 from foo_ai.context import Context, TODO_NUDGE_PREFIX
+from foo_ai.runner import active_run, RunStopped
 from foo_ai.skill import render_inline, run_subagent
 from foo_ai.tools import ASK_DISMISSED, ASK_NO_USER, ASK_SKIPPED
 from foo_ai.usage import format_usage_line, parse_usage
@@ -110,6 +111,8 @@ class Agent:
                 shell_dots=self.toolbox.shell_dots,
             )
         except ChatError as exc:
+            if active_run.get() is not None:
+                raise RunStopped(f"Blocked: skill provider: {exc}") from exc
             return f"error: {exc}"
 
     def ask(self, text: str, *, images: list[str] | None = None) -> str:
@@ -125,7 +128,10 @@ class Agent:
         self.session.add_user(text, images=images)
         self.session.save()
         schemas = self.toolbox.schemas()
+        budget = active_run.get()
         for _ in range(self.max_steps):
+            if budget is not None:
+                budget.take_step()
             sent, completion = self._complete(schemas)
             self.context.observe(sent, completion.usage)
             self._report_usage(completion.usage)
@@ -137,6 +143,8 @@ class Agent:
             )
             self.session.save()
             if not completion.tool_calls:
+                if budget is not None and not budget.remaining:
+                    return completion.content
                 if self._continue_for_todos():
                     continue
                 return completion.content
@@ -152,6 +160,8 @@ class Agent:
                     raise
                 self._record_tool(call["id"], name, result)
                 text = result.content if isinstance(result, ToolResult) else result
+                if budget is not None:
+                    budget.check_tool(name, text)
                 if name == "todo_write" and not text.startswith("error:"):
                     self._publish_todos()
                 if name == "ask" and text not in {ASK_DISMISSED, ASK_NO_USER} and not text.startswith("error:"):
@@ -160,6 +170,8 @@ class Agent:
                     dismissed = True
             if dismissed:
                 return ASK_DISMISSED
+            if budget is not None and not budget.remaining:
+                return ""
         if self.max_steps > 0:
             return self._closing_answer()
         if self.sink is not None:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from foo_ai.client import ChatError
 from foo_ai.prompt import SUMMARY_PROMPT
+from foo_ai.runner import active_run
 from foo_ai.usage import parse_usage
 
 _PRUNED = "[... tool result middle pruned ...]"
@@ -119,6 +120,8 @@ class Context:
         try:
             reply = client.complete(summary_messages, None, None)
         except ChatError as exc:
+            if active_run.get() is not None:
+                raise
             _status(sink, f"Summary skipped: {exc}")
             return
         body = (reply.content or "").strip()

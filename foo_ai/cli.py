@@ -24,10 +24,14 @@ from foo_ai.config import (
 from foo_ai.lock import WorkspaceBusy, lock_workspace
 from foo_ai.mcp import McpPool
 from foo_ai.notify import Notifier
+from foo_ai.runner import run_until
 from foo_ai.session import Session, SessionSaveError
 from foo_ai.terminal import WorkspaceDisplay
 from foo_ai.skill import load_skills, match_slash, skills_banner, system_prompt
 from foo_ai.tools import Toolbox, format_jobs, is_background_shell_result
+
+
+DEFAULT_MAX_SECONDS = 1800
 
 
 class CliSink:
@@ -78,6 +82,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="foo-ai", allow_abbrev=False)
     parser.add_argument("prompt", nargs="*")
     parser.add_argument("--workspace", default=None)
+    parser.add_argument("--until", metavar="CHECK", help="repeat a one-shot task until this shell check passes")
+    parser.add_argument("--max-seconds", type=int, help=f"total time for --until (default: {DEFAULT_MAX_SECONDS})")
     parser.add_argument("--max-steps", type=int, default=None)
     thinking = parser.add_mutually_exclusive_group()
     thinking.add_argument(
@@ -193,6 +199,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.max_steps is not None and args.max_steps <= 0:
         sys.stderr.write("max_steps must be a positive integer\n")
+        return 1
+    if args.until is not None and (not args.until.strip() or not " ".join(args.prompt or []).strip()):
+        sys.stderr.write("--until requires a nonblank check and prompt\n")
+        return 1
+    if args.max_seconds is not None and (args.until is None or args.max_seconds <= 0):
+        sys.stderr.write("--max-seconds requires --until and a positive integer\n")
         return 1
     if args.read_timeout < 0:
         sys.stderr.write("read_timeout must be zero or a positive number of seconds\n")
@@ -319,7 +331,7 @@ def _run(args, workspace: Path) -> int:
             max_steps=args.max_steps if args.max_steps is not None else config.max_steps,
         )
         if args.prompt:
-            return _one_shot(agent, " ".join(args.prompt), notifier)
+            return _one_shot(agent, " ".join(args.prompt), notifier, args.until, args.max_seconds)
         print(f"Workspace {workspace}", flush=True)
         print("/exit to quit, /reset to clear the conversation, /jobs to list background commands, /stop to stop one, /pwd to print the workspace path, /status to show the provider, model and branch.", flush=True)
         banner = skills_banner(skills)
@@ -606,9 +618,16 @@ def _write_shell_dots(text: str) -> None:
     sys.stdout.flush()
 
 
-def _one_shot(agent: Agent, text: str, notifier: Notifier | None = None) -> int:
+def _one_shot(
+    agent: Agent, text: str, notifier: Notifier | None = None,
+    until: str | None = None, seconds: int | None = None,
+) -> int:
     try:
-        agent.ask(text)
+        if until is None:
+            agent.ask(text)
+        else:
+            run_until(agent, text, until, seconds or DEFAULT_MAX_SECONDS)
+            print("\nCheck passed", flush=True)
     except ChatError as exc:
         sys.stderr.write(f"{exc}\n")
         if notifier is not None:

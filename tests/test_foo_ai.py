@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from foo_ai import __version__
+from foo_ai.runner import run_until
 from foo_ai.agent import Agent, _context_length_error
 from foo_ai.cli import Confirmer, build_parser, main
 from foo_ai.client import (
@@ -2691,6 +2692,53 @@ class AgentTests(unittest.TestCase):
         )
         return agent, session, sink, client, workspace
 
+    @unittest.skipUnless(os.name == "posix", "requires interval timers")
+    def test_until_retries_and_checks_last_tool_round(self):
+        agent, _, _, client, workspace = self._agent([
+            answer("done"),
+            tool_call("edit_file", "{}"),
+            tool_call("write_file", '{"path":"result","content":"ok"}'),
+        ], max_steps=3)
+        run_until(agent, "fix it", "test -f result || { echo missing; exit 7; }", 5)
+        feedback = client.seen[1]["messages"][-1]["content"]
+        self.assertIn("exit 7", feedback)
+        self.assertIn("missing", feedback)
+        self.assertEqual((workspace / "result").read_text(), "ok")
+        self.assertEqual(len(client.seen), 3)
+
+    @unittest.skipUnless(os.name == "posix", "requires interval timers")
+    def test_until_limits_and_blockers(self):
+        for rounds, check, reason in [
+            ([answer("a"), answer("b")], "false", "max-steps"),
+            ([answer("a")], "sleep 10", "max-seconds"),
+            ([ChatError("HTTP 500")], "true", "Blocked.*500"),
+            ([tool_call("shell", '{"command":"pwd"}')], "true", "Blocked.*shell"),
+        ]:
+            with self.subTest(reason=reason):
+                agent, _, _, client, _ = self._agent(rounds, max_steps=2, yes=False)
+                start = time.monotonic()
+                with self.assertRaisesRegex(ChatError, reason):
+                    run_until(agent, "fix it", check, 0.2)
+                self.assertLess(time.monotonic() - start, 3)
+                self.assertEqual(len(client.seen), len(rounds))
+
+    @unittest.skipUnless(os.name == "posix", "requires interval timers")
+    def test_until_blocks_unanswered_ask(self):
+        raw = json.dumps({"questions": [{"header": "Library", "question": "Which library?",
+                           "options": [{"label": "requests"}, {"label": "httpx"}]}]})
+        for response in (None, []):
+            agent, _, _, _, _ = self._agent([tool_call("ask", raw)])
+            agent.toolbox.asker = lambda questions: response
+            with self.assertRaisesRegex(ChatError, "Blocked: ask"):
+                run_until(agent, "choose", "true", 5)
+
+    def test_until_requires_prompt_check_and_valid_limits(self):
+        for args in (["--until", "true"], ["--until", " ", "task"],
+                     ["--max-seconds", "3", "task"],
+                     ["--until", "true", "--max-seconds", "0", "task"]):
+            with mock.patch("sys.stderr", io.StringIO()):
+                self.assertEqual(main(args), 1)
+
     def test_rate_and_output_limits_preserve_history(self):
         for error in (
             "HTTP 429 from http://x: per-minute token limit exceeded",
@@ -2846,6 +2894,17 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(agent.ask("review"), "Half done.")
         self.assertNotIn("tool_calls", session.messages[-1])
         self.assertNotIn("output", session.messages[-1])
+
+    @unittest.skipUnless(os.name == "posix", "requires interval timers")
+    def test_until_keeps_last_budgeted_answer_with_open_todos(self):
+        pending = json.dumps({"todos": [{"content": "ship", "status": "pending"}]})
+        agent, session, _, client, _ = self._agent(
+            [tool_call("todo_write", pending), answer("Still pending."), answer("Extra round.")],
+            max_steps=2,
+        )
+        run_until(agent, "ship it", "true", 5)
+        self.assertEqual(len(client.seen), 2)
+        self.assertEqual(session.messages[-1]["content"], "Still pending.")
 
     def test_open_todos_are_continued_then_cleared(self):
         from foo_ai.agent import todo_nudge
@@ -4765,6 +4824,25 @@ class CliNotifyTests(unittest.TestCase):
 
 
 class CliIntegrationTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "posix", "requires interval timers")
+    def test_until_exit_codes(self):
+        def reply(body, requests):
+            return 200, "text/event-stream", sse(json.dumps({"choices": [{"delta": {"content": "Done"}}]}))
+
+        server = HttpScript(reply)
+        port = server.start_and_port()
+        self.addCleanup(server.stop)
+        for check, code, message in [("true", 0, "Check passed"), ("false", 1, "Budget exhausted")]:
+            with tempfile.TemporaryDirectory() as directory:
+                result = run_cli(
+                    ["--until", check, "--max-steps", "1", "--max-seconds", "5", "task"],
+                    Path(directory),
+                    env={"FOO_AI_BASE_URL": f"http://127.0.0.1:{port}/v1", "FOO_AI_MODEL": "test-model"},
+                )
+                self.assertEqual(result.returncode, code, result.stderr)
+                self.assertIn(message, result.stdout + result.stderr)
+
+
     def test_one_shot_answer_tools_and_provider_error(self):
         state = {"calls": 0}
 
@@ -5147,6 +5225,16 @@ class SkillTests(unittest.TestCase):
             max_steps=max_steps,
         )
         return agent, session, sink, client, catalog
+
+    @unittest.skipUnless(os.name == "posix", "requires interval timers")
+    def test_until_shares_skill_budget_and_propagates_provider_failure(self):
+        for reply, reason in [(answer("reviewed"), "max-steps"), (ChatError("offline"), "offline")]:
+            agent, _, _, client, _ = self._agent([
+                tool_call("run_skill", '{"name":"review","arguments":"focus"}'), reply,
+            ], max_steps=2)
+            with self.assertRaisesRegex(ChatError, reason):
+                run_until(agent, "review", "false", 5)
+            self.assertEqual(len(client.seen), 2)
 
     def test_builtin_review_and_project_override(self):
         catalog = load_skills(self.workspace)

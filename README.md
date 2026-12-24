@@ -127,6 +127,14 @@ Set `vision = true` on a [vision-capable provider](docs/provider.md#vision) to e
 
 `read_file`, `list_dir`, `glob`, `grep`, `edit_file`, `write_file`, `shell`, `todo_write`, and `ask`, plus `run_skill` when a skill is loaded. Paths stay inside `--workspace`, which defaults to the current directory. `foo-ai.toml` is read from `--launch` when that flag is set, and from the current directory otherwise, so the launch directory can differ from the workspace. A repository can turn MCP servers on or off for itself with `.foo-ai.toml` in that workspace. The same file can set `max_steps` for that repository. One number covers the request and `/review`. `--max-steps` overrides it. When none of those is set, the budget is 200.
 
+On POSIX systems, [repeat a task until a check passes](docs/agent-loop.md#checked-one-shot-runs) with one shared budget.
+
+```sh
+foo-ai --until "python -m unittest" --max-steps 80 --max-seconds 900 "Fix the parser"
+```
+
+The check runs directly in the workspace after each attempt. Use a trusted command and workspace. Shell commands requested by the model still need their usual approval.
+
 A skill is a `SKILL.md` playbook. The package ships `explore` and `review`. A file at `.foo-ai/skills/<name>/SKILL.md` adds a skill, or replaces the built-in of the same name, on the next launch. See [docs/skills.md](docs/skills.md).
 
 `edit_file` replaces one exact span of raw file text and prints a diff. It fails when that span is missing or matches more than once. `write_file` creates a new file and fails if the path already exists. `shell` prints the command and waits for `y`, or `a`/`all` to approve the rest of the request, unless `--yes` is set. A foreground `shell` runs in the workspace with a 120 second timeout. `background: true` uses that same approval, then starts the command and returns its id. A call with `id` stops that command and does not ask again. The process keeps running until the user stops it with `/stop`, from the page, or with that call. A skill shell cannot start or stop one. See [docs/tools.md](docs/tools.md). `todo_write` replaces the task list for the current request. While an item is still open, the agent keeps going, up to two reminders, unless this request already received an answer from `ask`. `ask` stops for a multiple-choice answer, and you can type your own. The same decision is not asked twice. `--yes` does not pick one. A non-interactive run tells the model to state an assumption and continue.

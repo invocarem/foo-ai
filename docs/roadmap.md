@@ -133,8 +133,8 @@ This is an experiment. Keep it only if the task results from goal 1 improve.
 
 | Goal | Status |
 | --- | --- |
-| 1. Measure real tasks | In progress. Five DragonScale scenarios are implemented. `flappy-build` has a baseline (`run-foo-001`, 88.75); the other four are missing pilots. `foo-from-docs` covers the current specification; goals 2 through 7 still need scenarios. |
-| 2. Run until a check passes | Not started |
+| 1. Measure real tasks | In progress. Five DragonScale scenarios are implemented. `flappy-build` has a baseline (`run-foo-001`, 88.75); `fix-flappsy-bugs-001` scored 100/100. The other three are missing pilots. `foo-from-docs` covers the current specification; goals 2 through 7 still need scenarios. |
+| 2. Run until a check passes | [Implemented for the POSIX CLI](agent-loop.md#checked-one-shot-runs). Scripted tests cover repair and exhaustion. A live multi-attempt trial remains. |
 | 3. Read background commands | Not started |
 | 4. Keep notes | Not started |
 | 5. Learn skills safely | Not started |
