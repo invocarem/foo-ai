@@ -2,7 +2,7 @@
 
 Foo AI is a small Python coding agent. One process sends a conversation to an OpenAI-compatible chat server, runs the tool calls the model returns, and repeats until the model answers or the step limit is reached.
 
-These documents are the specification. Implement the program from them. The root [README](../README.md) is the user guide; when it disagrees with a document here, follow the document here.
+These documents are the specification, except [Roadmap](roadmap.md), which is the plan for 2027 and describes nothing the program does today. Implement the program from them. The root [README](../README.md) is the user guide; when it disagrees with a document here, follow the document here.
 
 The specification fixes observable behavior: files on disk, request and message shapes, tool results, printed text, and exit codes. Splitting that behavior across modules is the implementer's choice. [Package](package.md) shows one workable layout. A program that matches the behavior with a different split still meets this specification.
 
