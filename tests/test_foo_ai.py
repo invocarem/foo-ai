@@ -2707,6 +2707,24 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(len(client.seen), 3)
 
     @unittest.skipUnless(os.name == "posix", "requires interval timers")
+    def test_until_keeps_original_request_after_context_eviction(self):
+        task = "Fix the parser. Preserve UTF-8 input and keep the public API unchanged."
+        agent, _, sink, client, _ = self._agent([
+            answer("done"),
+            ChatError("context_length_exceeded"),
+            answer("revised"),
+            tool_call("write_file", '{"path":"result","content":"ok"}'),
+        ], max_steps=3)
+        run_until(agent, task, "test -f result || { echo missing; exit 7; }", 5)
+
+        self.assertIn("Discarded earlier turns.", "".join(sink.statuses))
+        for request in client.seen[2:]:
+            retry = request["messages"][-1]["content"]
+            self.assertEqual(retry.count(task), 1)
+            self.assertEqual(retry.count("failed (exit 7)"), 1)
+            self.assertTrue(retry.endswith("missing"))
+
+    @unittest.skipUnless(os.name == "posix", "requires interval timers")
     def test_until_limits_and_blockers(self):
         for rounds, check, reason in [
             ([answer("a"), answer("b")], "false", "max-steps"),

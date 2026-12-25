@@ -117,7 +117,9 @@ After startup, start one elapsed-time budget covering all attempts, tools, appro
 
 Run the supplied command through the shell in the workspace with closed input. The user authorizes this check by supplying it. Model shell calls still follow the usual approval rules. The check is local and can execute code the model edited. It provides no independent verification or isolation.
 
-On exit 0 print `Check passed` and exit 0. Otherwise report the exit code and last 20,000 bytes of merged output on standard error and send them with the command in the next user message if steps remain. Ordinary tool mistakes are retryable. Denied shell approval, dismissed or unavailable `ask`, and provider failures including failed summaries stop immediately with `Blocked` and the reason. Report `Budget exhausted` with the limiting flag when time or steps run out without a pass. Interrupt a running check and kill its process group on timeout or Ctrl-C.
+On exit 0 print `Check passed` and exit 0. Otherwise report the exit code and last 20,000 bytes of merged output on standard error. If steps remain, repeat the original request in the next user message so its constraints survive context eviction. Include the check command, exit code and output from the latest failure only.
+
+Ordinary tool mistakes are retryable. Denied shell approval, dismissed or unavailable `ask`, and provider failures including failed summaries stop immediately with `Blocked` and the reason. Report `Budget exhausted` with the limiting flag when time or steps run out without a pass. Interrupt a running check and kill its process group on timeout or Ctrl-C.
 
 Exit codes:
 
