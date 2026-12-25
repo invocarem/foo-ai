@@ -384,14 +384,14 @@ def run_probe(
 ) -> Result:
     """Send one turn and score the round that comes back."""
     started = time.perf_counter()
-    completion = client.complete(build_messages(probe, catalog), schemas, _QUIET)
+    completion = client.complete(build_messages(probe, catalog, workspace), schemas, _QUIET)
     ms = (time.perf_counter() - started) * 1000
     result = score(probe, completion, workspace)
     result.ms = ms
     return result
 
 
-def build_messages(probe: Probe, catalog: SkillCatalog) -> list[dict]:
+def build_messages(probe: Probe, catalog: SkillCatalog, workspace: Path | None = None) -> list[dict]:
     """The system prompt, the probe's turn, then the calls the loop already made.
 
     A seeded step is the transcript after that call: the assistant turn that made
@@ -400,7 +400,7 @@ def build_messages(probe: Probe, catalog: SkillCatalog) -> list[dict]:
     turn that only called a tool.
     """
     messages = [
-        {"role": "system", "content": system_prompt(catalog)},
+        {"role": "system", "content": system_prompt(catalog, workspace or Path.cwd())},
         {"role": "user", "content": probe.prompt.strip()},
     ]
     for index, step in enumerate(probe.history):

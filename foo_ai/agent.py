@@ -67,28 +67,28 @@ class Agent:
             return None
         if skill.run == "inline":
             return self.ask(render_inline(skill.body, arguments))
-        if arguments == "":
-            arguments = skill.task
-        if arguments == "":
-            if self.sink is not None:
-                self.sink.status(f"error: arguments are required for subagent skill {skill.name!r}\n")
+        arguments = self._child_arguments(skill, arguments)
+        if arguments is None:
             return None
         self._begin_request()
         if self.session.repair():
             self.session.save()
-        self.session.add_user(command)
+        self.session.add_user(command, subagent={"name": name, "arguments": arguments})
         self.session.save()
-        result = run_subagent(
-            skill,
-            arguments,
-            provider=self.provider,
-            client=self.client,
-            sink=self.sink,
-            workspace=self.toolbox.workspace,
-            confirm=self.toolbox.confirm,
-            max_steps=self.max_steps,
-            shell_dots=self.toolbox.shell_dots,
-        )
+        return self._child(skill, arguments)
+
+    def _child_arguments(self, skill, arguments: str) -> str | None:
+        if arguments == "":
+            arguments = skill.task
+        if arguments != "":
+            return arguments
+        if self.sink is not None:
+            self.sink.status(f"error: arguments are required for subagent skill {skill.name!r}\n")
+        return None
+
+    def _child(self, skill, arguments: str) -> str:
+        """Run one subagent skill and store its answer as this session's turn."""
+        result = run_subagent(self, skill, arguments)
         self.session.add_assistant(result, "", [])
         self.session.save()
         if self.sink is not None:
@@ -99,17 +99,7 @@ class Agent:
         if skill.run == "inline":
             return render_inline(skill.body, arguments)
         try:
-            return run_subagent(
-                skill,
-                arguments,
-                provider=self.provider,
-                client=self.client,
-                sink=self.sink,
-                workspace=self.toolbox.workspace,
-                confirm=self.toolbox.confirm,
-                max_steps=self.max_steps,
-                shell_dots=self.toolbox.shell_dots,
-            )
+            return run_subagent(self, skill, arguments)
         except ChatError as exc:
             if active_run.get() is not None:
                 raise RunStopped(f"Blocked: skill provider: {exc}") from exc
@@ -127,6 +117,56 @@ class Agent:
             self.session.save()
         self.session.add_user(text, images=images)
         self.session.save()
+        return self._rounds()
+
+    def pending(self) -> bool:
+        """Whether the transcript ends on a turn the assistant never answered.
+
+        A dismissed ``ask`` ends the turn without an assistant message, so a
+        transcript that ends on that result is finished as well.
+        """
+        messages = self.session.messages
+        if len(messages) <= 1:
+            return False
+        last = messages[-1]
+        if last.get("role") == "assistant":
+            return bool(last.get("tool_calls"))
+        if last.get("role") != "tool":
+            return True
+        for message in reversed(messages):
+            if message.get("role") != "tool":
+                return True
+            if message.get("content") == ASK_DISMISSED:
+                return False
+        return True
+
+    def resume(self) -> str | None:
+        """Answer the turn the transcript ends on, or ``None`` when it has an answer.
+
+        The interrupted request keeps its task list: no user message is added and
+        nothing is cleared. Unpaired tool calls are closed before the rounds. A
+        subagent slash command runs its skill again, because the command line the
+        failure left behind is that skill's user message.
+        """
+        if not self.pending():
+            return None
+        self.toolbox.vision = self.provider.vision
+        if self.session.repair():
+            self.session.save()
+        last = self.session.messages[-1]
+        if last.get("role") == "user" and "subagent" in last:
+            request = last["subagent"]
+            if not isinstance(request, dict) or not isinstance(request.get("arguments"), str):
+                raise ChatError("Cannot resume an invalid subagent request.")
+            name = request.get("name")
+            catalog = self.toolbox.skills
+            skill = catalog.get(name) if catalog is not None else None
+            if skill is None or skill.run != "subagent":
+                raise ChatError(f"Cannot resume: subagent skill {name!r} is unavailable.")
+            return self._child(skill, request["arguments"])
+        return self._rounds()
+
+    def _rounds(self) -> str:
         schemas = self.toolbox.schemas()
         budget = active_run.get()
         for _ in range(self.max_steps):
@@ -154,10 +194,7 @@ class Agent:
                 if dismissed:
                     self._record_tool(call["id"], name, ASK_SKIPPED)
                     continue
-                try:
-                    result = self.toolbox.run(name, call["function"]["arguments"])
-                except KeyboardInterrupt:
-                    raise
+                result = self.toolbox.run(name, call["function"]["arguments"])
                 self._record_tool(call["id"], name, result)
                 text = result.content if isinstance(result, ToolResult) else result
                 if budget is not None:

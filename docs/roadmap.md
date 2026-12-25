@@ -114,6 +114,18 @@ This is an experiment. Keep it only if the task results from goal 1 improve.
 
 **Done when** Foo adds a named feature to itself overnight and the reviewer can reproduce the passing result from a fresh checkout. As a control, repeat with a required file left uncommitted. Verification must fail.
 
+### 8. Recover automatically
+
+`/resume` answers an unfinished turn when the user types it. Automatic recovery answers it without the command once the cause is gone.
+
+- A provider error, a stalled round, or a crash leaves the transcript on an unfinished turn ([Agent loop](agent-loop.md#unfinished-turns)). The resume operation exists; what is missing is running it without a typed command.
+- Retry while the turn is unfinished, with a wait between attempts and a limit on attempts and elapsed time. A retry sends the transcript as it stands, exactly as `/resume` does: no second user message and the interrupted request's task list.
+- Decide where the retry runs, at the next launch or while the program is idle, and whether it needs the user's consent. A turn the user stopped, a dismissed `ask`, and a finished turn are not retried; `/resume` still answers a stopped turn by hand.
+- Decide how repeated failures report themselves without flooding the console, the activity log, or the phone. A provider error blocks a `--until` run today ([goal 2](#2-run-until-a-check-passes)); decide whether recovery changes that.
+- `/resume` stays the manual path, including for a conversation resumed in a later launch.
+
+**Done when** a round that failed against a stopped model server finishes on its own after that server returns, with no typed command and no duplicate user message.
+
 ## Rules for staying simple
 
 1. Before adding a built-in slash command, name the local session operation that existing controls cannot perform. Try an ordinary request or a skill for project work.
@@ -140,3 +152,4 @@ This is an experiment. Keep it only if the task results from goal 1 improve.
 | 5. Learn skills safely | Not started |
 | 6. Let skills call skills | Not started |
 | 7. Deliver a tested branch | Not started |
+| 8. Recover automatically | In progress. The manual path shipped as `/resume`, which answers an unfinished turn ([Agent loop](agent-loop.md#unfinished-turns)). Retrying without a typed command is not started. |

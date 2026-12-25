@@ -296,7 +296,7 @@ def _run(args, workspace: Path) -> int:
         skills = load_skills(workspace)
         for line in skills.skipped:
             sys.stderr.write(line)
-        session = Session(workspace, prompt=system_prompt(skills))
+        session = Session(workspace, prompt=system_prompt(skills, workspace))
         note = session.load()
         if note:
             print(note, flush=True)
@@ -333,7 +333,7 @@ def _run(args, workspace: Path) -> int:
         if args.prompt:
             return _one_shot(agent, " ".join(args.prompt), notifier, args.until, args.max_seconds)
         print(f"Workspace {workspace}", flush=True)
-        print("/exit to quit, /reset to clear the conversation, /jobs to list background commands, /stop to stop one, /pwd to print the workspace path, /status to show the provider, model and branch.", flush=True)
+        print("/exit to quit, /reset to clear the conversation, /resume to answer the unfinished turn, /jobs to list background commands, /stop to stop one, /pwd to print the workspace path, /status to show the provider, model and branch.", flush=True)
         banner = skills_banner(skills)
         if banner:
             print(banner, flush=True)
@@ -743,6 +743,60 @@ def _interactive(
         _release_channel(channel)
 
 
+def _run_turn(
+    agent: Agent,
+    display: WorkspaceDisplay,
+    notifier: Notifier | None,
+    channel: ChannelClient | None,
+    shown: str,
+    call,
+) -> tuple[object, str, bool]:
+    """Run one turn at the prompt: the user line, Working, Ctrl-C, a provider error.
+
+    Returns the call's value, the error text, and whether Ctrl-C interrupted it.
+    """
+    _mark_busy(channel, True)
+    _publish(channel, "user", shown)
+    outcome = None
+    failed = ""
+    interrupted = False
+    try:
+        display.show("Working")
+        outcome = call()
+    except ChatError as exc:
+        sys.stderr.write(f"\n{exc}\n")
+        if notifier is not None:
+            notifier.error(str(exc))
+        failed = str(exc)
+    except KeyboardInterrupt:
+        sys.stdout.write("\nInterrupted.\n")
+        sys.stdout.flush()
+        interrupted = True
+    finally:
+        _flush_output(agent, channel)
+        _mark_busy(channel, False)
+    return outcome, failed, interrupted
+
+
+def _settle(
+    notifier: Notifier | None,
+    channel: ChannelClient | None,
+    detail: str,
+    failed: str,
+    interrupted: bool,
+) -> None:
+    """Report how the turn ended: the channel error, the ready notice, the newline."""
+    if interrupted:
+        return
+    if failed:
+        _publish(channel, "error", failed)
+        return
+    if notifier is not None:
+        notifier.ready(detail)
+    sys.stdout.write("\n")
+    sys.stdout.flush()
+
+
 def _prompt_loop(
     agent: Agent,
     confirmer: Confirmer,
@@ -780,6 +834,15 @@ def _prompt_loop(
         if command == "/reset":
             print(agent.reset(), flush=True)
             continue
+        if command == "/resume":
+            if not agent.pending():
+                print("Nothing to resume.", flush=True)
+                continue
+            _, failed, interrupted = _run_turn(
+                agent, display, notifier, channel, "/resume", agent.resume
+            )
+            _settle(notifier, channel, "/resume", failed, interrupted)
+            continue
         if command == "/jobs" or command.startswith("/jobs "):
             ident = command[len("/jobs"):].strip()
             print(format_jobs(agent.toolbox.jobs_state(), ident or None), flush=True)
@@ -799,62 +862,20 @@ def _prompt_loop(
         matched = match_slash(command, agent.toolbox.skills)
         if matched is not None:
             name, arguments = matched
-            _mark_busy(channel, True)
-            _publish(channel, "user", command)
-            failed = ""
-            interrupted = False
-            try:
-                display.show("Working")
-                outcome = agent.run_slash(command, name, arguments)
-            except ChatError as exc:
-                sys.stderr.write(f"\n{exc}\n")
-                if notifier is not None:
-                    notifier.error(str(exc))
-                failed = str(exc)
-            except KeyboardInterrupt:
-                sys.stdout.write("\nInterrupted.\n")
-                sys.stdout.flush()
-                interrupted = True
-            finally:
-                _flush_output(agent, channel)
-                _mark_busy(channel, False)
-            if interrupted:
+            outcome, failed, interrupted = _run_turn(
+                agent,
+                display,
+                notifier,
+                channel,
+                command,
+                lambda: agent.run_slash(command, name, arguments),
+            )
+            # A subagent skill with no arguments is refused without a notice.
+            if not interrupted and not failed and outcome is None:
                 continue
-            if failed:
-                _publish(channel, "error", failed)
-                continue
-            if outcome is None:
-                continue
-            if notifier is not None:
-                notifier.ready(command)
-            sys.stdout.write("\n")
-            sys.stdout.flush()
+            _settle(notifier, channel, command, failed, interrupted)
             continue
-        _mark_busy(channel, True)
-        _publish(channel, "user", command)
-        failed = ""
-        interrupted = False
-        try:
-            display.show("Working")
-            agent.ask(line)
-        except ChatError as exc:
-            sys.stderr.write(f"\n{exc}\n")
-            if notifier is not None:
-                notifier.error(str(exc))
-            failed = str(exc)
-        except KeyboardInterrupt:
-            sys.stdout.write("\nInterrupted.\n")
-            sys.stdout.flush()
-            interrupted = True
-        finally:
-            _flush_output(agent, channel)
-            _mark_busy(channel, False)
-        if interrupted:
-            continue
-        if failed:
-            _publish(channel, "error", failed)
-            continue
-        if notifier is not None:
-            notifier.ready(line)
-        sys.stdout.write("\n")
-        sys.stdout.flush()
+        _, failed, interrupted = _run_turn(
+            agent, display, notifier, channel, command, lambda: agent.ask(line)
+        )
+        _settle(notifier, channel, line, failed, interrupted)

@@ -118,12 +118,16 @@ still waiting reopens if the page is reloaded.
 
 `Enter` sends and `Shift+Enter` adds a line. `Ctrl+,` opens settings, `[` and `]`
 collapse the side panes, and `Esc` dismisses a question or closes a sheet.
-`/reset` archives the conversation, `/exit` closes the window, `/jobs` and
-`/stop` list and stop background commands, and a loaded skill runs as
-`/name arguments`. Any other line, including one that begins with `/`, is a
-user message, as in the CLI. The page handles `/jobs` and `/stop` itself: it
-reads the `background` array from `/api/state`, prints the same text as the CLI
-into the activity log, and posts `/api/shell/stop` for a stop.
+`/reset` archives the conversation, `/resume` answers the unfinished turn in
+the transcript, `/exit` closes the window, `/jobs` and `/stop` list and stop
+background commands, and a loaded skill runs as `/name arguments`. Any other
+line, including one that begins with `/`, is a user message, as in the CLI. The
+page handles `/jobs` and `/stop` itself: it reads the `background` array from
+`/api/state`, prints the same text as the CLI into the activity log, and posts
+`/api/shell/stop` for a stop. `/resume` posts `/api/resume`, which draws a
+`/resume` user line and streams the answer the way any turn's does. Reloading
+the page draws the stored transcript, which has the answer and no `/resume`
+line.
 
 Settings has a provider selector. Choosing a name reads that provider's base
 URL, model, context window, API-key state, and local reasoning fields into the
@@ -217,6 +221,7 @@ The page is a document plus a small JSON API. Every write is a `POST` with
 | `POST /api/ask` | `{"text": "..."}` starts one request. |
 | `POST /api/slash` | `{"command": "/review focus"}` runs a loaded skill. |
 | `POST /api/reset` | Archives the session file and starts a new conversation. |
+| `POST /api/resume` | Answers the unfinished turn in the transcript without adding a user message. An empty or finished transcript answers `{"ok": false, "error": "nothing to resume"}`. |
 | `POST /api/cancel` | Stops the running request. |
 | `POST /api/approve` | `{"approve": true}` answers a waiting shell command. A stop does not ask. |
 | `POST /api/shell/stop` | `{"id": "bg-1"}` stops that background command. `{}` stops every one. The answer is `{"ok": true, "stopped": ["bg-1"], "cleared": []}` in start order. An unknown id answers `{"ok": false, "error": "no background command bg-1"}`. |
@@ -346,9 +351,10 @@ is left and `channel failed: …` is written in the activity log.
 
 Presence follows the session: `busy` while a request runs, `waiting` while an
 approval bar or an `ask` question holds it, so the phone says `Foo needs you.`
-for that name, and `idle` when nothing runs. `/reset`, `/jobs`, `/stop`, a
-loaded skill, and `/exit` work as they do at the prompt; `/exit` leaves the
-channel and leaves the desktop running, because the page has no prompt to quit.
+for that name, and `idle` when nothing runs. `/reset`, `/resume`, `/jobs`,
+`/stop`, a loaded skill, and `/exit` work as they do at the prompt; `/exit`
+leaves the channel and leaves the desktop running, because the page has no
+prompt to quit.
 
 `POST /api/channel` is the control. Joining saves the url and answering
 `{"url": ""}` leaves and clears it. A url the service would refuse, or a

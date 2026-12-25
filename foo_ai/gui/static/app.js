@@ -994,6 +994,8 @@ async function send() {
     } else if (text === '/exit' || text === '/quit') {
       window.close();
       return;
+    } else if (text === '/resume') {
+      result = await postJson('/api/resume', {});
     } else if (skill && state.skills.includes(skill)) {
       result = await postJson('/api/slash', { command: text });
     } else {
@@ -1001,7 +1003,7 @@ async function send() {
     }
     if (!result.ok) {
       toast(result.error || 'the request was refused', 'bad');
-      if (text !== '/reset' && promptEl.value === '') promptEl.value = text;
+      if (text !== '/reset' && text !== '/resume' && promptEl.value === '') promptEl.value = text;
     } else if (text === '/reset') {
       clearTranscript();
       toast(result.note || 'Conversation cleared.', 'ok');

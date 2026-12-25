@@ -346,6 +346,7 @@ def _chat_messages(messages: list[dict], *, vision: bool = False) -> list[dict]:
             continue
         item = message.copy()
         item.pop("output", None)
+        item.pop("subagent", None)
         images = item.pop("images", [])
         if item.get("role") == "tool":
             if vision:

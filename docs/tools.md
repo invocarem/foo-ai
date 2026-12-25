@@ -364,7 +364,7 @@ On success the result is one JSON object, compact in the sense of `json.dumps` w
 
 `counts.total` is the number of items. The other three counts are how many items have that status. Key order is `todos`, then `counts`, and inside `counts` it is `total`, `pending`, `in_progress`, `completed`. Item order is the order sent. `content` is the stripped text.
 
-The list belongs to the current user request. Each user request, including a subagent slash command, clears it before the model runs. `/reset` clears it too. When a clear drops a non-empty list, the CLI prints the empty list. A successful `todo_write`, including a clear, prints the list as well.
+The list belongs to the current user request. Each user request, including a subagent slash command, clears it before the model runs. `/reset` clears it too. `/resume` continues the interrupted request, so it does not clear the list. When a clear drops a non-empty list, the CLI prints the empty list. A successful `todo_write`, including a clear, prints the list as well.
 
 The CLI print is a leading newline, `Todos:`, then one line per item, `[ ]`, `[>]`, or `[x]`, a space, and the content. Pending is a space, in progress is `>`, completed is `x`. An empty list prints a leading newline and `Todos: (none)`. Flush after the block.
 

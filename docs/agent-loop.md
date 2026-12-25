@@ -22,7 +22,7 @@ If every round within a positive `--max-steps` asks for tools, those tools have 
 
 Only a direct call to an `Agent` constructed with `max_steps <= 0` can reach the zero-round case. For a nonempty request, `Agent.ask` saves the user message, makes no model call and emits `Stopped: tool-call limit reached before a final answer.` without saving an assistant message. The CLI rejects these values before constructing the agent.
 
-A provider error raises `ChatError` from the round that failed. Text already streamed is not saved, and no partial assistant message is stored. The user message for this request is already on disk. There is no automatic retry. See [Provider](provider.md) for the error text.
+A provider error raises `ChatError` from the round that failed. Text already streamed is not saved, and no partial assistant message is stored. The user message for this request is already on disk. There is no automatic retry. The transcript then ends on a turn the assistant never answered, which `/resume` answers. See [Unfinished turns](#unfinished-turns) and [Provider](provider.md) for the error text.
 
 A round that sends nothing for `--read-timeout` seconds fails that way instead of waiting forever, so a model server that stalled cannot hold the prompt. The error text is `cannot reach {url}: {reason}`. The console program prints it as usual and the prompt returns, so the next typed line or channel command runs; the page writes it into the transcript. Without the bound, a stalled round keeps the session busy: the channel still answers, the page still shows `Foo is working.`, and every command waits behind a turn that never ends. `--read-timeout 0` restores the unbounded wait.
 
@@ -42,9 +42,12 @@ Work practices: when the request names a specific approach, implement that. Keep
 When a task takes more than a couple of steps, call todo_write with the full list before you edit, keep one item in_progress, mark items completed as you finish them, and do not give the final answer while any item is still open. If an open item is a decision only the user can make, call ask instead of assuming an answer. Call ask only for a decision you cannot settle from the request, the code, or a sensible default, such as approach, scope, or something hard to undo. Otherwise pick the default and say so. The user may type their own answer. Do not ask the same ambiguity again; the tool returns the accepted decision. Pass decision_id and new_evidence only to reopen it.
 
 Reply in the same language as the user's latest message. Do not translate code, paths, or commands.
+
+Workspace: {resolved path}
+Tool paths are relative to that directory. The shell starts there.
 ```
 
-When at least one skill is loaded, append a blank line and the catalog from [Skills](skills.md). The full text still has no trailing newline. On resume, the stored system message is replaced with this text, catalog included. The summary call does not use this prompt. Its prompt is in [Context](context.md).
+`{resolved path}` is the resolved workspace path in the platform's usual string form. When at least one skill is loaded, append a blank line and the catalog from [Skills](skills.md). The full text still has no trailing newline. On resume, the stored system message is replaced with this text, catalog included. The summary call does not use this prompt. Its prompt is in [Context](context.md).
 
 `run_skill` is one tool call in this loop. The child loop it starts is specified in [Skills](skills.md) and does not consume the parent’s `--max-steps` except during `--until`.
 
@@ -96,6 +99,7 @@ Interactive commands, compared after strip:
 | --- | --- |
 | `/exit`, `/quit` | Leave the process with status 0. A background command is stopped first. |
 | `/reset` | Archive the session file and start a new conversation. See [Session](session.md). A background command keeps running. |
+| `/resume` | Answer the unfinished turn in the transcript without adding a user message. See [Unfinished turns](#unfinished-turns). |
 | `/jobs` and `/jobs bg-1` | List background commands. See [Tools](tools.md). |
 | `/stop` and `/stop bg-1` | Stop or clear background commands. See [Tools](tools.md). |
 | `/pwd` | Print the resolved workspace path. |
@@ -103,9 +107,23 @@ Interactive commands, compared after strip:
 | `/<skill>` and `/<skill> arguments` | Run a loaded skill. See [Skills](skills.md). The first token must be the slash name. |
 | empty line | Ignored. `ask` is not called. |
 
-Anything else, including `/reset now`, `/pwd now`, and `/status now`, is a user message. A `/jobs` or `/stop` line is the command in the table even when it carries an id, so it is not a user message. A one-shot prompt is always a user message, including when it begins with `/review`, `/jobs`, or `/stop`.
+Anything else, including `/reset now`, `/resume now`, `/pwd now`, and `/status now`, is a user message. A `/jobs` or `/stop` line is the command in the table even when it carries an id, so it is not a user message. A one-shot prompt is always a user message, including when it begins with `/review`, `/jobs`, or `/stop`.
 
 At a shell confirmation, `a` or `all` approves that command and every later shell command in the current request, including a background start. The next request asks again. A stop does not ask. See [Tools](tools.md).
+
+### Unfinished turns
+
+A turn is unfinished when the transcript ends on a user message with no answer, a tool result whose round never ran, or an assistant message whose tool calls have no result yet. A provider error, a stalled round, Ctrl-C, and the page's Stop all leave a transcript that way. A turn the user ended by dismissing an `ask` question is finished even though it also ends on a tool result. See [Tools](tools.md).
+
+`/resume` answers it. The command runs the repair of [Session](session.md) first, so unpaired tool calls are closed as interrupted, then takes model rounds the way `ask` does, within the same step budget. It adds no user message and does not clear the task list: the interrupted request keeps the list it had. A fresh console process starts with an empty list, and a fresh page starts with the last list the transcript stored. The answer is stored and printed like any other, and the ready notification carries `/resume`.
+
+When the last user message carries the [subagent record](session.md#message-shapes), `/resume` restarts the named child with the saved arguments and the currently loaded skill's restrictions. If the skill is missing or no longer a subagent, report an error and leave the turn pending.
+
+Messages without that record resume as ordinary prompts, even when their text starts with `/review`. This includes one-shot prompts, rendered inline skills and older transcripts. To restart an interrupted skill from an older transcript, invoke the skill explicitly.
+
+With a finished or empty transcript the command prints `Nothing to resume.` on standard output and sends nothing. A provider error during the resume prints as usual and leaves the turn unfinished, so the command can be given again.
+
+The page's `POST /api/resume` does the same and answers `{"ok": false, "error": "nothing to resume"}` when there is nothing to answer, or `a request is running` while one runs. A channel command runs it as it runs a skill: the `/resume` line and the answer are posted. See [GUI](gui.md) and [Channel](channel.md).
 
 ### Checked one-shot runs
 
@@ -156,7 +174,7 @@ Startup order, after MCP connect:
 2. The session note, only when load or a broken file produced one.
 3. `Foo AI · {provider name} · {model}` on standard output.
 4. One MCP line per enabled server, on standard output. Disabled servers print nothing. See [MCP](mcp.md).
-5. Interactive only: `Workspace {resolved path}` and then `/exit to quit, /reset to clear the conversation, /jobs to list background commands, /stop to stop one, /pwd to print the workspace path, /status to show the provider, model and branch.` The path uses the platform's usual string form. When at least one skill is loaded, print `Skills: /explore, /review.` on the next line, with every loaded slash name in catalog order. A one-shot run does not print these lines.
+5. Interactive only: `Workspace {resolved path}` and then `/exit to quit, /reset to clear the conversation, /resume to answer the unfinished turn, /jobs to list background commands, /stop to stop one, /pwd to print the workspace path, /status to show the provider, model and branch.` The path uses the platform's usual string form. When at least one skill is loaded, print `Skills: /explore, /review.` on the next line, with every loaded slash name in catalog order. A one-shot run does not print these lines.
 
 The interactive prompt is a newline, then `> `. When the display is off in an interactive session, the prompt is a newline, `[{workspace path}]`, a newline, then `> `. See [Terminal display](#terminal-display).
 
@@ -179,6 +197,7 @@ In the table below, `--show-thinking`, `--verbose`, and `--yes` mean the option 
 | Result of `edit_file` and `write_file` | Standard output, always. |
 | Result of a successful `shell` background start or stop | Standard output, always. A foreground `shell` result uses the `← shell` line below. |
 | `/jobs` and `/stop` | Standard output. See [Tools](tools.md). |
+| `/resume` with nothing to answer | Standard output: `Nothing to resume.` |
 | `/pwd` and `/status` | Standard output. See the interactive commands table. |
 | Full result of any tool | Standard output, with `--verbose`. |
 | `← {tool name} ({N} chars)` | Standard output for the other tools when `--verbose` is off. `N` is the character length of the result string. A successful `shell` background start or stop is the full result above, not this line. |

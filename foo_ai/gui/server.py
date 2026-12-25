@@ -297,6 +297,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(hub.slash(_text(body.get("command"))))
         if path == "/api/reset":
             return self._json(hub.reset())
+        if path == "/api/resume":
+            return self._json(hub.resume())
         if path == "/api/cancel":
             return self._json(hub.cancel())
         if path == "/api/approve":

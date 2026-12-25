@@ -366,6 +366,7 @@ class RunTests(unittest.TestCase):
         catalog = SkillCatalog(entries=[], skipped=[])
         messages = build_messages(_probe(prompt="read it"), catalog)
         self.assertNotIn("Skills:", messages[0]["content"])
+        self.assertIn("Workspace: ", messages[0]["content"])
 
     def test_the_schema_fingerprint_follows_the_schemas(self):
         first = schema_sha(TOOL_SCHEMAS)

@@ -465,6 +465,8 @@ class GuiServerTests(unittest.TestCase):
         status, body = request(self.base, "/static/app.js")
         self.assertEqual(status, 200)
         self.assertIn(b"/api/events", body)
+        self.assertIn(b"/api/resume", body)
+        self.assertIn(b"text === '/resume'", body)
         self.assertIn(b"/api/notify", body)
         self.assertIn(b"/api/channel/token", body)
         self.assertIn(b"event.usage", body)
@@ -727,6 +729,60 @@ class GuiServerTests(unittest.TestCase):
         self.assertEqual(get_json(self.base, "/api/history")["messages"], [])
         archived = list((self.workspace / ".foo-ai").glob("session-*.jsonl"))
         self.assertEqual(len(archived), 1)
+
+    def test_resume_answers_the_unfinished_turn(self):
+        self.client.rounds = [
+            ChatError("cannot reach http://127.0.0.1:9/v1: refused"),
+            answer("hello there"),
+        ]
+        request(self.base, "/api/ask", {"text": "hi"})
+        _, events = poll(self.base, finished)
+        self.assertIn("error", kinds(events))
+        status, body = request(self.base, "/api/resume", {})
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(body)["ok"])
+        self.assertEqual(self.hub.wait(10), "idle")
+        data, events = poll(self.base, lambda seen: any(e["kind"] == "content" for e in seen))
+        self.assertEqual(data["status"], "idle")
+        content = "".join(event["text"] for event in events if event["kind"] == "content")
+        self.assertEqual(content, "hello there")
+        self.assertEqual(
+            [event["text"] for event in events if event["kind"] == "user"],
+            ["hi", "/resume"],
+        )
+        # The stored turn is sent again as it stands: no second user message.
+        seen = [message["role"] for message in self.client.seen[1]["messages"]]
+        self.assertEqual(seen, ["system", "user"])
+        self.assertEqual(self.client.seen[1]["messages"][-1]["content"], "hi")
+        history = get_json(self.base, "/api/history")["messages"]
+        self.assertEqual(history[0], {"role": "user", "text": "hi"})
+        self.assertEqual(history[1]["text"], "hello there")
+        self.assertEqual(len(history), 2)
+        status, body = request(self.base, "/api/resume", {})
+        self.assertEqual(json.loads(body), {"ok": False, "error": "nothing to resume"})
+
+    def test_resume_with_nothing_to_answer_is_refused(self):
+        status, body = request(self.base, "/api/resume", {})
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {"ok": False, "error": "nothing to resume"})
+        self.client.rounds = [answer("hello")]
+        request(self.base, "/api/ask", {"text": "hi"})
+        poll(self.base, finished)
+        self.assertEqual(self.hub.resume(), {"ok": False, "error": "nothing to resume"})
+        self.assertEqual(len(self.client.seen), 1)
+
+    def test_resume_is_refused_while_a_request_runs(self):
+        script = self.workspace / "say.py"
+        script.write_text("print(123)\n", encoding="utf-8", newline="\n")
+        command = f'"{sys.executable}" "{script}"'
+        self.client.rounds = [tool_call("shell", {"command": command}), answer("ran it")]
+        request(self.base, "/api/ask", {"text": "run it"})
+        poll(self.base, lambda seen: any(e["kind"] == "confirm" for e in seen))
+        status, body = request(self.base, "/api/resume", {})
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {"ok": False, "error": "a request is running"})
+        self.assertTrue(self.hub.approve(True)["ok"])
+        poll(self.base, finished)
 
     def test_a_slash_command_runs_a_loaded_skill(self):
         self.client.rounds = [answer("noted")]
@@ -1916,6 +1972,34 @@ class ChannelTests(unittest.TestCase):
             ("user", "run the tests"),
             [(event["kind"], event["text"]) for event in self.hub.events],
         )
+
+    def test_resume_from_the_phone_answers_the_unfinished_turn(self):
+        self.client.rounds.extend(
+            [ChatError("cannot reach http://127.0.0.1:9/v1: refused"), answer("Done.")]
+        )
+        name = self.join()
+        self.service.post("run the tests", to=name)
+        self.assertTrue(
+            self.service.wait_for(
+                lambda: any(entry["role"] == "error" for entry in self.service.log())
+            ),
+            self.service.log(),
+        )
+        self.service.post("/resume", to=name)
+        self.assertTrue(
+            self.service.wait_for(
+                lambda: any(
+                    entry["role"] == "assistant" and entry["text"] == "Done."
+                    for entry in self.service.log()
+                )
+            ),
+            self.service.log(),
+        )
+        resumed = self.client.seen[1]["messages"]
+        self.assertEqual([message["role"] for message in resumed], ["system", "user"])
+        self.assertEqual(resumed[-1]["content"], "run the tests")
+        roles = [(entry["role"], entry["text"]) for entry in self.service.log()]
+        self.assertIn(("user", "/resume"), roles)
 
     def test_a_command_waits_while_a_page_request_runs(self):
         self.client.rounds.extend([answer("First."), answer("Second.")])

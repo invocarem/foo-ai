@@ -383,7 +383,7 @@ class PackageTests(unittest.TestCase):
         self.assertIn("Foo AI · home · DeepSeek-V4.1-Flash-1017\n", result.stdout)
         self.assertIn("Workspace ", result.stdout)
         self.assertIn(
-            "/exit to quit, /reset to clear the conversation, /jobs to list background commands, /stop to stop one, /pwd to print the workspace path, /status to show the provider, model and branch.\n",
+            "/exit to quit, /reset to clear the conversation, /resume to answer the unfinished turn, /jobs to list background commands, /stop to stop one, /pwd to print the workspace path, /status to show the provider, model and branch.\n",
             result.stdout,
         )
         self.assertIn("Skills: /explore, /review.\n", result.stdout)
@@ -2816,6 +2816,152 @@ class AgentTests(unittest.TestCase):
         ):
             self.assertFalse(_context_length_error(ChatError(text)), text)
 
+    def test_resume_answers_the_unfinished_turn(self):
+        agent, session, sink, client, workspace = self._agent(
+            [ChatError("cannot reach http://127.0.0.1:9/v1: refused"), answer("done")]
+        )
+        with self.assertRaises(ChatError):
+            agent.ask("fix it")
+        self.assertTrue(agent.pending())
+        self.assertEqual(agent.resume(), "done")
+        self.assertFalse(agent.pending())
+        self.assertEqual(
+            [message["role"] for message in client.seen[1]["messages"]],
+            ["system", "user"],
+        )
+        self.assertEqual(client.seen[1]["messages"][-1]["content"], "fix it")
+        stored = Session(workspace)
+        stored.load()
+        self.assertEqual(
+            [message["role"] for message in stored.messages],
+            ["system", "user", "assistant"],
+        )
+        self.assertEqual(stored.messages[-1]["content"], "done")
+        self.assertIsNone(agent.resume())
+        self.assertEqual(len(client.seen), 2)
+
+    def test_resume_repairs_an_unpaired_tool_call_first(self):
+        agent, session, sink, client, workspace = self._agent([answer("done")])
+        session.add_user("read both")
+        session.add_assistant(
+            "",
+            "",
+            [
+                {
+                    "id": "call_0",
+                    "type": "function",
+                    "function": {"name": "read_file", "arguments": "{}"},
+                },
+                {
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {"name": "read_file", "arguments": "{}"},
+                },
+            ],
+        )
+        session.add_tool("call_0", "read_file", "first result")
+        self.assertEqual(agent.resume(), "done")
+        sent = client.seen[0]["messages"]
+        self.assertEqual(sent[-2]["role"], "tool")
+        self.assertEqual(sent[-2]["content"], "first result")
+        self.assertEqual(sent[-1]["role"], "tool")
+        self.assertEqual(sent[-1]["tool_call_id"], "call_1")
+        self.assertEqual(sent[-1]["content"], "error: interrupted before the tool result was saved")
+
+    def test_a_dismissed_ask_is_not_an_unfinished_turn(self):
+        from foo_ai.tools import ASK_DISMISSED, ASK_SKIPPED
+
+        agent, session, sink, client, workspace = self._agent([answer("should not run")])
+        session.add_user("pick")
+        session.add_assistant(
+            "",
+            "",
+            [
+                {
+                    "id": "call_0",
+                    "type": "function",
+                    "function": {"name": "ask", "arguments": "{}"},
+                },
+                {
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {"name": "read_file", "arguments": "{}"},
+                },
+            ],
+        )
+        session.add_tool("call_0", "ask", ASK_DISMISSED)
+        session.add_tool("call_1", "read_file", ASK_SKIPPED)
+        self.assertFalse(agent.pending())
+        self.assertIsNone(agent.resume())
+        self.assertEqual(client.seen, [])
+        # The dismissal alone, with no skipped result after it.
+        session.messages.pop()
+        self.assertFalse(agent.pending())
+        self.assertIsNone(agent.resume())
+        self.assertEqual(client.seen, [])
+
+    def test_resume_takes_the_step_budget_and_the_closing_round(self):
+        agent, session, sink, client, workspace = self._agent(
+            [tool_call("read_file", '{"path": "note.txt"}'), answer("final")], max_steps=1
+        )
+        (workspace / "note.txt").write_text("hello\n", encoding="utf-8", newline="\n")
+        session.add_user("read it")
+        self.assertEqual(agent.resume(), "final")
+        self.assertIsNone(client.seen[1]["tools"])
+        self.assertFalse(agent.pending())
+        agent, session, sink, client, workspace = self._agent(
+            [
+                tool_call("read_file", '{"path": "note.txt"}'),
+                tool_call("read_file", '{"path": "note.txt"}'),
+            ],
+            max_steps=1,
+        )
+        (workspace / "note.txt").write_text("hello\n", encoding="utf-8", newline="\n")
+        session.add_user("read it")
+        self.assertEqual(
+            agent.resume(), "Stopped: tool-call limit reached before a final answer."
+        )
+        # A stopped turn still owes an answer, so the command can be given again.
+        self.assertTrue(agent.pending())
+
+    def test_resume_continues_after_a_tool_round(self):
+        agent, session, sink, client, workspace = self._agent(
+            [
+                tool_call("read_file", '{"path": "note.txt"}'),
+                ChatError("HTTP 503 from http://x: busy"),
+                answer("read one line"),
+            ]
+        )
+        (workspace / "note.txt").write_text("hello\n", encoding="utf-8", newline="\n")
+        with self.assertRaises(ChatError):
+            agent.ask("read it")
+        self.assertEqual(session.messages[-1]["role"], "tool")
+        self.assertEqual(agent.resume(), "read one line")
+        self.assertEqual(client.seen[2]["messages"][-1]["role"], "tool")
+        self.assertEqual(session.messages[-1]["content"], "read one line")
+
+    def test_resume_needs_an_unfinished_turn(self):
+        agent, session, sink, client, workspace = self._agent([answer("done")])
+        self.assertFalse(agent.pending())
+        self.assertIsNone(agent.resume())
+        self.assertEqual(client.seen, [])
+        self.assertEqual(agent.ask("hi"), "done")
+        self.assertFalse(agent.pending())
+        self.assertIsNone(agent.resume())
+        self.assertEqual(len(client.seen), 1)
+
+    def test_resume_keeps_the_task_list_of_the_interrupted_request(self):
+        agent, session, sink, client, workspace = self._agent(
+            [answer("one"), answer("two"), answer("three")], max_steps=3
+        )
+        session.add_user("ship it")
+        agent.toolbox.todos = [{"content": "ship", "status": "in_progress"}]
+        self.assertEqual(agent.resume(), "three")
+        self.assertEqual(agent.toolbox.todos, [{"content": "ship", "status": "in_progress"}])
+        self.assertTrue(
+            client.seen[1]["messages"][-1]["content"].startswith("[todo] Your task list")
+        )
+
     def test_empty_limit_and_tool_round(self):
         agent, session, sink, client, workspace = self._agent([])
         self.assertEqual(agent.ask("   "), "")
@@ -4678,10 +4824,20 @@ class CliNotifyTests(unittest.TestCase):
                 self.toolbox = SimpleNamespace(
                     skills={"review": object()}, close_jobs=lambda: None
                 )
+                self.unfinished = False
 
             def ask(self, text):
                 if text == "bad":
+                    self.unfinished = True
                     raise ChatError("no server")
+                self.unfinished = False
+
+            def pending(self):
+                return self.unfinished
+
+            def resume(self):
+                self.unfinished = False
+                return "done"
 
             def run_slash(self, command, name, arguments):
                 return "done" if arguments else None
@@ -4689,15 +4845,92 @@ class CliNotifyTests(unittest.TestCase):
             def reset(self):
                 return "Conversation cleared."
 
-        lines = ["one", "bad", "/review x", "/review", "/exit"]
+        lines = ["one", "bad", "/resume", "/resume", "/review x", "/review", "/exit"]
+        stdout = io.StringIO()
         with mock.patch("builtins.input", side_effect=lines):
-            with mock.patch("sys.stdout", io.StringIO()), mock.patch("sys.stderr", io.StringIO()):
+            with mock.patch("sys.stdout", stdout), mock.patch("sys.stderr", io.StringIO()):
                 code = _interactive(FakeAgent(), Confirmer(True, io.StringIO(""), io.StringIO()), recorder)
         self.assertEqual(code, 0)
         self.assertEqual(
             recorder.calls,
-            [("ready", "one"), ("error", "no server"), ("ready", "/review x")],
+            [
+                ("ready", "one"),
+                ("error", "no server"),
+                ("ready", "/resume"),
+                ("ready", "/review x"),
+            ],
         )
+        self.assertIn("Nothing to resume.\n", stdout.getvalue())
+
+    def test_an_interrupted_turn_prints_and_sends_nothing(self):
+        from types import SimpleNamespace
+        from foo_ai.cli import _interactive
+
+        recorder = self.Recorder()
+
+        class FakeAgent:
+            def __init__(self):
+                self.toolbox = SimpleNamespace(skills={}, close_jobs=lambda: None)
+
+            def ask(self, text):
+                raise KeyboardInterrupt()
+
+        stdout = io.StringIO()
+        with mock.patch("builtins.input", side_effect=["one", "/exit"]):
+            with mock.patch("sys.stdout", stdout):
+                code = _interactive(
+                    FakeAgent(),
+                    Confirmer(True, io.StringIO(""), io.StringIO()),
+                    recorder,
+                )
+        self.assertEqual(code, 0)
+        self.assertIn("\nInterrupted.\n", stdout.getvalue())
+        self.assertEqual(recorder.calls, [])
+
+    def test_resume_posts_its_line_and_answer_to_a_channel(self):
+        from types import SimpleNamespace
+        from foo_ai.cli import _interactive
+
+        recorder = self.Recorder()
+
+        class FakeAgent:
+            def __init__(self):
+                self.toolbox = SimpleNamespace(skills={}, close_jobs=lambda: None)
+                self.sink = SimpleNamespace(take_output=lambda: "the answer", verbose=False)
+
+            def pending(self):
+                return True
+
+            def resume(self):
+                return "the answer"
+
+        class Channel:
+            def __init__(self, lines):
+                self.lines = list(lines)
+                self.published = []
+                self.marks = []
+
+            def read(self, prompt):
+                return self.lines.pop(0)
+
+            def publish(self, role, text):
+                self.published.append((role, text))
+
+            def mark_busy(self, busy):
+                self.marks.append(busy)
+
+        channel = Channel(["/resume", "/exit"])
+        with mock.patch("sys.stdout", io.StringIO()):
+            code = _interactive(
+                FakeAgent(),
+                Confirmer(True, io.StringIO(""), io.StringIO()),
+                recorder,
+                channel=channel,
+            )
+        self.assertEqual(code, 0)
+        self.assertEqual(channel.published, [("user", "/resume"), ("assistant", "the answer")])
+        self.assertEqual(channel.marks, [True, False])
+        self.assertEqual(recorder.calls, [("ready", "/resume")])
 
     def test_notifier_posts_the_page_messages(self):
         sent = []
@@ -4984,6 +5217,51 @@ class CliIntegrationTests(unittest.TestCase):
         self.assertNotIn("Interrupted.", result.stdout)
         self.assertLess(elapsed, 40)
 
+    def test_resume_answers_the_message_a_failed_round_left_behind(self):
+        def reply(body, requests):
+            if len(requests) == 1:
+                return 500, "text/plain", "the server was stopped"
+            return 200, "text/event-stream", sse(
+                json.dumps({"choices": [{"delta": {"content": "Hi again."}}]})
+            )
+
+        server = HttpScript(reply)
+        port = server.start_and_port()
+        self.addCleanup(server.stop)
+        with tempfile.TemporaryDirectory() as directory:
+            result = run_cli(
+                [],
+                Path(directory),
+                stdin="hi\n/resume\n/exit\n",
+                env={
+                    "FOO_AI_BASE_URL": f"http://127.0.0.1:{port}/v1",
+                    "FOO_AI_MODEL": "test-model",
+                },
+            )
+            stored = [
+                json.loads(line)
+                for line in (Path(directory) / ".foo-ai" / "session.jsonl")
+                .read_text(encoding="utf-8")
+                .splitlines()
+            ]
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("HTTP 500", result.stderr)
+        self.assertIn("Hi again.\n", result.stdout)
+        self.assertIn("Workspace ", result.stdout)
+        resumed = server.requests[1]["body"]["messages"]
+        self.assertEqual([message["role"] for message in resumed], ["system", "user"])
+        self.assertEqual(resumed[-1]["content"], "hi")
+        self.assertEqual(
+            [message["role"] for message in stored], ["system", "user", "assistant"]
+        )
+        self.assertEqual(stored[-1]["content"], "Hi again.")
+
+    def test_resume_with_nothing_to_answer_prints_a_line(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = run_cli([], Path(directory), stdin="/resume\n/exit\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.count("Nothing to resume.\n"), 1)
+
     def test_a_zero_read_timeout_waits_and_still_answers(self):
         def reply(body, requests):
             return 200, "text/event-stream", sse(
@@ -5229,7 +5507,7 @@ class SkillTests(unittest.TestCase):
 
     def _agent(self, rounds, catalog=None, max_steps=8):
         catalog = load_skills(self.workspace) if catalog is None else catalog
-        session = Session(self.workspace, prompt=system_prompt(catalog))
+        session = Session(self.workspace, prompt=system_prompt(catalog, self.workspace))
         sink = Sink()
         client = ScriptedClient(rounds)
         provider = Provider("home", "http://127.0.0.1:9/v1", "test", 1_000_000, "", {})
@@ -5269,8 +5547,9 @@ class SkillTests(unittest.TestCase):
         self.assertEqual(review.shell, ("git status", "git diff", "git log", "git show"))
         self.assertEqual(review.task, "Review the uncommitted changes.")
         self.assertTrue(review.body.startswith("You are a read-only code reviewer."))
-        prompt = system_prompt(catalog)
+        prompt = system_prompt(catalog, self.workspace)
         self.assertFalse(prompt.endswith("\n"))
+        self.assertIn(f"\n\nWorkspace: {self.workspace}\nTool paths are relative to that directory. The shell starts there.", prompt)
         self.assertIn(
             "\n\nSkills:\n- explore (subagent): Investigate repository structure or behavior in a read-only subagent.\n- review (subagent): Review the working tree for correctness, security, and missing tests.",
             prompt,
@@ -5364,7 +5643,7 @@ class SkillTests(unittest.TestCase):
         self.assertEqual(box.run("edit_file", {}), "error: unknown tool 'edit_file'")
 
     def test_slash_commands_are_reserved(self):
-        names = ("stop", "jobs", "pwd", "status")
+        names = ("stop", "jobs", "pwd", "status", "resume")
         for name in names:
             self._write_skill(
                 name,
@@ -5377,6 +5656,52 @@ class SkillTests(unittest.TestCase):
                 f"Skill skipped: .foo-ai/skills/{name}/SKILL.md: name is reserved\n",
                 catalog.skipped,
             )
+
+    def test_resume_keeps_a_literal_slash_prompt_after_restart(self):
+        agent, _, _, _, _ = self._agent([ChatError("offline")])
+        with self.assertRaises(ChatError):
+            agent.ask("/review focus")
+        agent, session, _, client, _ = self._agent([answer("done")])
+        session.load()
+        self.assertEqual(agent.resume(), "done")
+        self.assertEqual(client.seen[0]["messages"][-1], {"role": "user", "content": "/review focus"})
+        self.assertEqual(client.seen[0]["tools"], agent.toolbox.schemas())
+
+    def test_resume_does_not_fall_back_to_parent_when_skill_disappears(self):
+        self._write_skill("scan", "---\nname: scan\ndescription: Scan.\nrun: subagent\n---\n\nLook.\n")
+        agent, _, _, _, _ = self._agent([ChatError("offline")])
+        with self.assertRaises(ChatError):
+            agent.run_slash("/scan here", "scan", "here")
+        (self.workspace / ".foo-ai/skills/scan/SKILL.md").unlink()
+        agent, session, _, client, _ = self._agent([])
+        session.load()
+        with self.assertRaisesRegex(ChatError, "scan"):
+            agent.resume()
+        self.assertTrue(agent.pending())
+        self.assertEqual(client.seen, [])
+
+    def test_resume_runs_a_failed_subagent_slash_again(self):
+        agent, session, sink, client, catalog = self._agent(
+            [ChatError("cannot reach http://127.0.0.1:9/v1: refused"), answer("verdict")]
+        )
+        with self.assertRaises(ChatError):
+            agent.run_slash("/review focus", "review", "focus")
+        session.load()
+        plain = {"role": "user", "content": "/review focus"}
+        self.assertEqual(_chat_messages(session.messages)[-1], plain)
+        self.assertEqual(_responses_input(session.messages, store=False)[-1], plain)
+        self.assertTrue(agent.pending())
+        self.assertEqual(agent.resume(), "verdict")
+        child = client.seen[1]
+        self.assertEqual(child["tools"], client.seen[0]["tools"])
+        self.assertEqual(child["messages"][1], {"role": "user", "content": "focus"})
+        self.assertEqual(
+            [message["role"] for message in session.messages],
+            ["system", "user", "assistant"],
+        )
+        self.assertEqual(session.messages[-1]["content"], "verdict")
+        self.assertFalse(agent.pending())
+        self.assertIn("verdict", sink.contents)
 
     def test_subagent_stays_out_of_the_parent_session(self):
         agent, session, sink, client, catalog = self._agent(
@@ -5535,6 +5860,7 @@ class SkillTests(unittest.TestCase):
         self.assertEqual(one_shot.returncode, 0, one_shot.stderr)
         parent = captured["bodies"][1]
         self.assertTrue(parent["messages"][0]["content"].startswith("You are Foo AI"))
+        self.assertIn(f"Workspace: {self.workspace}", parent["messages"][0]["content"])
         self.assertEqual(parent["messages"][-1]["content"], "/review")
 
 

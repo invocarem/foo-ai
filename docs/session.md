@@ -14,13 +14,19 @@ The file is created on the first user message. A transcript that is only the sys
 
 Key order does not matter on load. These are the objects the agent writes.
 
-System, always message 0 while the process is running. The content is the current system prompt, including the skill catalog when skills are loaded:
+System, always message 0 while the process is running. The content is the current system prompt, including the workspace lines and the skill catalog when skills are loaded:
 
 ```json
 {"role": "system", "content": "You are Foo AI, a coding agent.\n..."}
 ```
 
 A subagent skill keeps its transcript in memory. Those messages are not appended here and are not written to another file. The parent stores the `run_skill` tool result. A slash invocation of a subagent stores the slash line as a user message and the child's answer as an assistant message. See [Skills](skills.md).
+
+Only a subagent slash invocation adds a local `subagent` field. Save the skill name and the arguments actually passed to the child, including any default task. Omit this field from both provider APIs.
+
+```json
+{"role": "user", "content": "/review focus", "subagent": {"name": "review", "arguments": "focus"}}
+```
 
 User:
 
@@ -98,6 +104,10 @@ Resumed .foo-ai/session.jsonl (12 messages).
 ```
 
 The repair is written to disk when the next request is saved. Quitting without sending a message leaves the previous file unchanged.
+
+## Unfinished turns
+
+A provider error, a stalled round, an interrupt, or the page's Stop leaves the file ending on the user message, the last tool result, or an assistant message whose tool calls have no result yet: the assistant never answered that turn. `/resume` sends the file as it stands, so the file gains the answer and no second user message. Unpaired tool calls are repaired first and saved with that answer. A turn the user ended by dismissing an `ask` question also ends on a tool result, but it is finished and `/resume` refuses it. See [Agent loop](agent-loop.md#unfinished-turns).
 
 ## Reset
 

@@ -117,7 +117,8 @@ console program quiet. Neither fails the run.
 
 A send that fails prints one line on standard error in the page's words,
 `notification failed: ...`. `/exit`, `/quit`, `/reset`, `/jobs`, `/stop`, `/pwd`,
-and `/status` send nothing. Ctrl-C during a request sends nothing for that
+and `/status` send nothing. `/resume` runs a turn, so it sends the ready message
+with `/resume` as the body. Ctrl-C during a request sends nothing for that
 ending. `--yes` and an `a`/`all` answer run a shell command without waiting, so
 they send no approval message, and a pipe instead of a terminal skips the
 approval and the question without sending either.

@@ -12,7 +12,7 @@ from foo_ai.vision import ToolResult
 
 _NAME = re.compile(r"^[a-z][a-z0-9]*(-[a-z0-9]+)*$")
 _KEY = re.compile(r"^[a-z][a-z0-9-]*$")
-_RESERVED = {"exit", "quit", "reset", "stop", "jobs", "pwd", "status"}
+_RESERVED = {"exit", "quit", "reset", "resume", "stop", "jobs", "pwd", "status"}
 _TOOL_ORDER = ("read_file", "list_dir", "glob", "grep", "write_file", "edit_file", "shell", "view_image")
 _DEFAULT_TOOLS = ("read_file", "list_dir", "glob", "grep")
 _FORBIDDEN = set("|;&<>`$()\r\n")
@@ -184,11 +184,17 @@ def builtin_root() -> Path:
     return Path(__file__).resolve().parent / "skills"
 
 
-def system_prompt(catalog: SkillCatalog) -> str:
+def system_prompt(catalog: SkillCatalog, workspace: Path) -> str:
+    text = (
+        SYSTEM_PROMPT
+        + "\n\nWorkspace: "
+        + str(workspace.resolve())
+        + "\nTool paths are relative to that directory. The shell starts there."
+    )
     if not catalog.entries:
-        return SYSTEM_PROMPT
+        return text
     lines = [f"- {skill.name} ({skill.run}): {skill.description}" for skill in catalog.entries]
-    return SYSTEM_PROMPT + "\n\nSkills:\n" + "\n".join(lines)
+    return text + "\n\nSkills:\n" + "\n".join(lines)
 
 
 def skills_banner(catalog: SkillCatalog) -> str | None:
@@ -240,22 +246,19 @@ def load_skills(workspace: Path, root: Path | None = None) -> SkillCatalog:
     return SkillCatalog(entries, skipped)
 
 
-def run_subagent(skill: Skill, arguments: str, *, provider, client, sink, workspace: Path, confirm, max_steps: int, shell_dots=None) -> str:
+def run_subagent(parent, skill: Skill, arguments: str) -> str:
     from foo_ai.agent import Agent
     from foo_ai.tools import Toolbox
 
-    session = MemorySession(skill.body)
-    verbose = bool(getattr(sink, "verbose", False))
-    child_sink = ChildSink(sink, skill.name, verbose)
-    inner = Toolbox(workspace, confirm, shell_dots=shell_dots)
-    box = RestrictedToolbox(inner, skill.tools, skill.shell)
+    tools = parent.toolbox
+    inner = Toolbox(tools.workspace, tools.confirm, shell_dots=tools.shell_dots)
     agent = Agent(
-        provider=provider,
-        session=session,
-        toolbox=box,
-        client=client,
-        sink=child_sink,
-        max_steps=max_steps,
+        provider=parent.provider,
+        session=MemorySession(skill.body),
+        toolbox=RestrictedToolbox(inner, skill.tools, skill.shell),
+        client=parent.client,
+        sink=ChildSink(parent.sink, skill.name, bool(getattr(parent.sink, "verbose", False))),
+        max_steps=parent.max_steps,
     )
     return agent.ask(arguments)
 

@@ -294,6 +294,8 @@ class ChannelRunner:
             return
         if command == "/reset":
             result = self.hub.reset()
+        elif command == "/resume":
+            result = self.hub.resume()
         elif command == "/jobs" or command.startswith("/jobs "):
             result = self.hub.jobs(command[len("/jobs"):].strip())
         elif command == "/stop" or command.startswith("/stop "):
@@ -431,7 +433,7 @@ class Hub:
             pool = McpPool(config.mcp_servers)
             mcp_lines = pool.connect()
             skills = load_skills(target)
-            session = Session(target, prompt=system_prompt(skills))
+            session = Session(target, prompt=system_prompt(skills, target))
             note = session.load()
             toolbox = Toolbox(target, self.confirm, pool, skills, asker=self.ask_user, decisions=session.decisions)
             toolbox.job_listener = self._job_changed
@@ -636,6 +638,18 @@ class Hub:
             lambda: self.agent.run_slash(command, name, arguments),
             prompt=command,
         )
+
+    def resume(self) -> dict:
+        """Answer the turn the transcript ends on. Nothing is added to the transcript."""
+        with self._lock:
+            if self.status != "idle":
+                return {"ok": False, "error": "a request is running"}
+            agent = self.agent
+            if agent is None:
+                return {"ok": False, "error": "the session is not loaded"}
+            if not agent.pending():
+                return {"ok": False, "error": "nothing to resume"}
+            return self._launch(lambda: agent.resume(), "/resume")
 
     def _launch(self, call, prompt: str) -> dict:
         with self._lock:

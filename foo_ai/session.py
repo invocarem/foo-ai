@@ -172,8 +172,12 @@ class Session:
                 handle.write("\n")
         _replace_transcript(temporary, self.path)
 
-    def add_user(self, text: str, *, images: list[str] | None = None) -> None:
+    def add_user(
+        self, text: str, *, images: list[str] | None = None, subagent: dict[str, str] | None = None
+    ) -> None:
         self.messages.append({"role": "user", "content": text})
+        if subagent is not None:
+            self.messages[-1]["subagent"] = subagent
         if images:
             self.messages[-1]["images"] = images
 
