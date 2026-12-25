@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import copy
 import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from foo_ai.config import SubagentSettings
 from foo_ai.prompt import SYSTEM_PROMPT
 from foo_ai.session import Session
 from foo_ai.vision import ToolResult
@@ -252,13 +254,20 @@ def run_subagent(parent, skill: Skill, arguments: str) -> str:
 
     tools = parent.toolbox
     inner = Toolbox(tools.workspace, tools.confirm, shell_dots=tools.shell_dots)
+    settings = parent.subagents.get(skill.name, SubagentSettings())
+    provider = settings.provider_for(parent.provider)
+    client = parent.client
+    if provider is not parent.provider:
+        # Keep the transport and read timeout while isolating child requests.
+        client = copy.copy(client)
+        client.provider = provider
     agent = Agent(
-        provider=parent.provider,
+        provider=provider,
         session=MemorySession(skill.body),
         toolbox=RestrictedToolbox(inner, skill.tools, skill.shell),
-        client=parent.client,
+        client=client,
         sink=ChildSink(parent.sink, skill.name, bool(getattr(parent.sink, "verbose", False))),
-        max_steps=parent.max_steps,
+        max_steps=min(parent.max_steps, settings.max_steps or parent.max_steps),
     )
     return agent.ask(arguments)
 

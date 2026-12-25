@@ -4,6 +4,15 @@ default_provider = "home"
 # A repository can set its own number in .foo-ai.toml.
 # max_steps = 200
 
+# Optional per-skill limits. Omit a key to inherit the parent setting.
+[subagents.review]
+reasoning_effort = "high"
+max_steps = 24
+
+[subagents.explore]
+reasoning_effort = "default"
+max_steps = 12
+
 [providers.home]
 base_url = "http://127.0.0.1:8100/v1"
 model = "DeepSeek-V4.1-Flash-1017"

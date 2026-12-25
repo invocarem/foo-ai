@@ -447,6 +447,7 @@ class Hub:
                 client=self._make_client(config.provider),
                 sink=self.collector,
                 max_steps=self._budget(config),
+                subagents=config.subagents,
             )
         except BaseException:
             if pool is not None:
@@ -481,6 +482,7 @@ class Hub:
         self.agent.provider = config.provider
         self.agent.client = self._make_client(config.provider)
         self.agent.max_steps = self._budget(config)
+        self.agent.subagents = config.subagents
         self._usage = None
 
     def _make_client(self, provider):

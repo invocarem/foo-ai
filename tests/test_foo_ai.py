@@ -5532,6 +5532,20 @@ class SkillTests(unittest.TestCase):
                 run_until(agent, "review", "false", 5)
             self.assertEqual(len(client.seen), 2)
 
+    @unittest.skipUnless(os.name == "posix", "requires interval timers")
+    def test_until_skips_closing_round_at_child_limit(self):
+        launch = self.workspace / "foo-ai.toml"
+        launch.write_text("[subagents.review]\nmax_steps = 1\n", encoding="utf-8")
+        agent, _, _, client, _ = self._agent([
+            tool_call("run_skill", '{"name":"review","arguments":"focus"}'),
+            tool_call("list_dir", "{}"), answer("done"),
+        ], max_steps=3)
+        agent.subagents = load_config("home", launch_file=launch).subagents
+        run_until(agent, "review", "true", 5)
+        self.assertEqual(len(client.seen), 3)
+        self.assertIsNotNone(client.seen[-1]["tools"])
+        self.assertIn("tool-call limit reached", client.seen[-1]["messages"][-1]["content"])
+
     def test_builtin_review_and_project_override(self):
         catalog = load_skills(self.workspace)
         self.assertEqual([skill.name for skill in catalog.entries], ["explore", "review"])
@@ -5702,6 +5716,65 @@ class SkillTests(unittest.TestCase):
         self.assertEqual(session.messages[-1]["content"], "verdict")
         self.assertFalse(agent.pending())
         self.assertIn("verdict", sink.contents)
+
+    def test_child_effort_and_round_limit_are_local_to_the_skill(self):
+        launch = self.workspace / "foo-ai.toml"
+        launch.write_text(
+            '[subagents.review]\nreasoning_effort = "high"\nmax_steps = 1\n'
+            '[subagents.explore]\nreasoning_effort = "default"\n',
+            encoding="utf-8",
+        )
+        config = load_config("home", launch_file=launch)
+        agent, _, _, _, _ = self._agent([])
+        agent.provider = config.provider
+        agent.client = Client(config.provider, timeout=17)
+        agent.subagents = config.subagents
+        replies = iter([
+            tool_call("run_skill", '{"name":"review","arguments":"focus"}'),
+            tool_call("list_dir", "{}"), answer("verdict"), answer("done"), answer("found"),
+        ])
+        requests = []
+
+        def complete(client, messages, tools, sink):
+            self.assertEqual(client.timeout, 17)
+            requests.append(_chat_payload(client.provider, messages, tools))
+            return next(replies)
+
+        with mock.patch.object(Client, "complete", complete):
+            self.assertEqual(agent.ask("check"), "done")
+            self.assertEqual(agent.run_slash("/explore files", "explore", "files"), "found")
+        blocks = [item["chat_template_kwargs"] for item in requests]
+        self.assertEqual([b.get("reasoning_effort") for b in blocks],
+                         ["max", "high", "high", "max", None])
+        self.assertTrue(all(b["thinking"] for b in blocks))
+        self.assertNotIn("reasoning_effort", blocks[-1])
+        self.assertNotIn("tools", requests[2])
+        self.assertIn("tools", requests[3])
+        self.assertIs(agent.client.provider, config.provider)
+
+    def test_subagent_provider_formats_and_validation(self):
+        launch = self.workspace / "foo-ai.toml"
+        for bad in ["max_steps = 0", "max_steps = true", 'reasoning_effort = " "', "steps = 2"]:
+            launch.write_text(f"[subagents.review]\n{bad}\n", encoding="utf-8")
+            with self.assertRaisesRegex(ConfigError, "subagents.review"):
+                load_config("home", launch_file=launch)
+        launch.write_text(
+            '[subagents.review]\nreasoning_effort = "high"\n'
+            '[subagents.explore]\nreasoning_effort = "default"\n',
+            encoding="utf-8",
+        )
+        settings = load_config("home", launch_file=launch).subagents
+        provider = Provider("cloud", "http://example", "test", 1000, "", {"reasoning_effort": "max"})
+        review = settings["review"].provider_for(provider)
+        self.assertEqual(_chat_payload(review, [], None)["reasoning_effort"], "high")
+        provider.api = "responses"
+        provider.extra_body["reasoning"] = {"effort": "medium", "summary": "detailed"}
+        review = settings["review"].provider_for(provider)
+        explore = settings["explore"].provider_for(provider)
+        self.assertEqual(_responses_payload(review, [], None)["reasoning"],
+                         {"effort": "high", "summary": "detailed"})
+        self.assertEqual(_responses_payload(explore, [], None)["reasoning"], {"summary": "detailed"})
+        self.assertEqual(_responses_payload(provider, [], None)["reasoning"]["effort"], "max")
 
     def test_subagent_stays_out_of_the_parent_session(self):
         agent, session, sink, client, catalog = self._agent(

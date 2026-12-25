@@ -130,7 +130,7 @@ the parser
 
 `Arguments:` is that exact label. The arguments are stripped.
 
-A subagent skill starts a child loop. The result is the child's final answer. `run_skill` counts as one parent tool call. The child's rounds do not count toward `--max-steps`. The result string then follows the usual 20,000-character cap.
+A subagent skill starts a child loop. The result is the child's final answer. `run_skill` counts as one parent tool call. The child's rounds count toward the parent's `--max-steps` only during `--until`. The result string then follows the usual 20,000-character cap.
 
 A `ChatError` from the child becomes `error: ` plus the error text, and the parent loop continues. `KeyboardInterrupt` still propagates.
 
@@ -138,7 +138,21 @@ A `ChatError` from the child becomes `error: ` plus the error text, and the pare
 
 The child has its own transcript. Message 0 is the skill body, with no Foo AI prompt and no catalog. The next message is the arguments. The child does not see the parent transcript. Nothing the child stores is written to `.foo-ai/session.jsonl` or to any other file. The parent session gains only the assistant tool call and the `run_skill` tool result.
 
-The child uses the same provider, client, and context fit as the parent. Its context ratio starts at `0.25` and does not read or change the parent's ratio. Fit may rewrite the child transcript in memory. Status lines from that fit, and the child's usage line, are printed on standard error with the skill name inserted after the leading newline:
+A child inherits the parent provider and round limit by default. In the launch `foo-ai.toml`, configure a skill by name to change either setting for slash commands and `run_skill`. Inline skills always use the parent settings.
+
+```toml
+[subagents.review]
+reasoning_effort = "high"
+max_steps = 24
+
+[subagents.explore]
+reasoning_effort = "default"
+max_steps = 12
+```
+
+Omit `reasoning_effort` to inherit it. Set it to `"default"` to leave effort out of the request and let the server choose. Other nonempty strings must be supported by the selected provider. The override applies to all providers using this launch file. It changes `chat_template_kwargs.reasoning_effort` for local templates, top-level `reasoning_effort` for other Chat Completions requests, and `reasoning.effort` for Responses. It preserves `thinking` and the parent's request settings.
+
+The child uses the same context fit as the parent. Its context ratio starts at `0.25` and does not read or change the parent's ratio. Fit may rewrite the child transcript in memory. Status lines from that fit, and the child's usage line, are printed on standard error with the skill name inserted after the leading newline:
 
 ```text
 [review] context 178.1K/1M · usage total 10 2
@@ -155,7 +169,7 @@ The child's answer text and reasoning are not printed on their own. With `--verb
 
 The name line is a newline, `[{skill}] → {tool}`, and no trailing newline. The result line is a newline, `[{skill}] `, the result, and a newline. Without `--verbose`, child tools print nothing. `--show-thinking` does not print child reasoning.
 
-The child tool list is its allowed names, in built-in order. It does not include `run_skill` or MCP tools. The child uses the same step budget as the parent. Its rounds do not reduce the parent's remaining rounds. The closing round in [Agent loop](agent-loop.md) applies after that budget. Reaching the budget with no answer returns the same stop sentence the parent uses, as the tool result, without printing that sentence as parent answer text.
+The child tool list is its allowed names, in built-in order. It does not include `run_skill` or MCP tools. A skill's optional `max_steps` is a positive integer that caps each invocation at the smaller of that value and the parent limit. Normally the child has its own rounds and gets one extra [closing round](agent-loop.md) without tools. During `--until`, child rounds also count toward the shared budget and there is no extra closing round. Reaching the budget with no answer returns the same stop sentence the parent uses, as the tool result, without printing that sentence as parent answer text.
 
 `shell` inside a child does not ask for confirmation and does not print the `$` line. `background: true` returns `error: background is not allowed for this skill` and does not run. A non-blank `id`, or an `id` that is not a string and not null, returns `error: id is not allowed for this skill` and does not stop a process. A missing, null, or blank `id` is ignored. When a real `id` and `background` are both set, the `id` error is the one returned. Otherwise the command is stripped. It runs only when it contains none of the forbidden characters and it equals a prefix or continues with a space after a prefix. `git diff` allows `git diff --stat` and rejects `git difftool`. Any other command returns `error: command is not allowed for this skill` and does not run. An allowed command then follows the parent shell's timeout, output, and exit line.
 

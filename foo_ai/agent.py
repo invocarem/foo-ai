@@ -42,7 +42,8 @@ def todo_nudge(items: list[dict]) -> str:
 
 
 class Agent:
-    def __init__(self, provider, session, toolbox, client, sink, max_steps: int):
+    def __init__(self, provider, session, toolbox, client, sink, max_steps: int, *, subagents=None):
+        self.subagents = subagents or {}
         self.provider = provider
         self.session = session
         self.toolbox = toolbox
@@ -209,7 +210,8 @@ class Agent:
                 return ASK_DISMISSED
             if budget is not None and not budget.remaining:
                 return ""
-        if self.max_steps > 0:
+        # A skill can reach its own cap before the shared --until budget.
+        if self.max_steps > 0 and budget is None:
             return self._closing_answer()
         if self.sink is not None:
             self.sink.content(_STOP)

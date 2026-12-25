@@ -329,6 +329,7 @@ def _run(args, workspace: Path) -> int:
             ),
             sink=sink,
             max_steps=args.max_steps if args.max_steps is not None else config.max_steps,
+            subagents=config.subagents,
         )
         if args.prompt:
             return _one_shot(agent, " ".join(args.prompt), notifier, args.until, args.max_seconds)

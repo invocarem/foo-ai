@@ -40,6 +40,32 @@ class McpSpec:
     env: dict[str, str] | None
 
 
+@dataclass(frozen=True)
+class SubagentSettings:
+    reasoning_effort: str | None = None
+    max_steps: int | None = None
+
+    def provider_for(self, parent: Provider) -> Provider:
+        if self.reasoning_effort is None:
+            return parent
+        provider = copy.deepcopy(parent)
+        body = provider.extra_body
+        target, key = body, "reasoning_effort"
+        if provider.api == "responses":
+            body.pop("reasoning_effort", None)
+            if not isinstance(body.get("reasoning"), dict):
+                body["reasoning"] = {}
+            target, key = body["reasoning"], "effort"
+        elif isinstance(body.get("chat_template_kwargs"), dict):
+            body.pop("reasoning_effort", None)
+            target = body["chat_template_kwargs"]
+        if self.reasoning_effort == "default":
+            target.pop(key, None)
+        else:
+            target[key] = self.reasoning_effort
+        return provider
+
+
 @dataclass
 class Config:
     provider: Provider
@@ -47,6 +73,7 @@ class Config:
     max_steps: int = 200
     # Preserve file values for Settings before applying runtime overrides.
     configured_provider: Provider | None = field(default=None, repr=False, compare=False)
+    subagents: dict[str, SubagentSettings] = field(default_factory=dict)
 
 
 _HOME_URL = "http://127.0.0.1:8100/v1"
@@ -385,7 +412,30 @@ def _workspace_settings(workspace: Path) -> tuple[dict, int | None]:
     return table, _parse_max_steps(data, ".foo-ai.toml")
 
 
-def _load_file(catalog: dict[str, Provider], path: Path) -> tuple[str | None, dict, int | None]:
+def _parse_subagents(data: dict) -> dict[str, SubagentSettings]:
+    table = data.get("subagents", {})
+    if not isinstance(table, dict):
+        raise ConfigError("subagents must be a table")
+    settings = {}
+    for name, fields in table.items():
+        source = f"subagents.{name}"
+        if not isinstance(fields, dict):
+            raise ConfigError(f"{source} must be a table")
+        unknown = fields.keys() - {"reasoning_effort", "max_steps"}
+        if unknown:
+            raise ConfigError(f"{source}: unknown setting {min(unknown)}")
+        effort = fields.get("reasoning_effort")
+        if effort is not None:
+            if not isinstance(effort, str) or not effort.strip():
+                raise ConfigError(f"{source}: reasoning_effort must be a nonempty string")
+            effort = effort.strip()
+        settings[name] = SubagentSettings(effort, _parse_max_steps(fields, source))
+    return settings
+
+
+def _load_file(
+    catalog: dict[str, Provider], path: Path
+) -> tuple[str | None, dict, int | None, dict[str, SubagentSettings]]:
     """Apply one launch ``foo-ai.toml``: its providers, MCP servers, and budget.
 
     Every error it raises names the file, as the settings file's do, so a
@@ -397,12 +447,13 @@ def _load_file(catalog: dict[str, Provider], path: Path) -> tuple[str | None, di
         named = _apply_providers(catalog, data)
         servers = _mcp_table(data)
         steps = _parse_max_steps(data, None)
+        subagents = _parse_subagents(data)
     except ConfigError as exc:
         text = str(exc)
         if text.startswith("cannot read "):
             raise
         raise ConfigError(f"{path}: {text}") from None
-    return named, servers, steps
+    return named, servers, steps, subagents
 
 
 def _launch_path(directory: Path | None, launch_file: Path | None) -> Path | None:
@@ -447,9 +498,10 @@ def load_config(
     default_name = "home"
     servers: dict = {}
     max_steps = 200
+    subagents = {}
     path = _launch_path(directory, launch_file)
     if path is not None:
-        named, servers, file_steps = _load_file(catalog, path)
+        named, servers, file_steps, subagents = _load_file(catalog, path)
         default_name = named or default_name
         if file_steps is not None:
             max_steps = file_steps
@@ -487,7 +539,10 @@ def load_config(
         provider.model = model
     if "FOO_AI_API_KEY" in os.environ:
         provider.api_key = os.environ["FOO_AI_API_KEY"]
-    return Config(provider=provider, mcp_servers=parsed, max_steps=max_steps, configured_provider=configured)
+    return Config(
+        provider=provider, mcp_servers=parsed, max_steps=max_steps,
+        configured_provider=configured, subagents=subagents,
+    )
 
 
 def completions_url(base_url: str) -> str:
