@@ -168,6 +168,8 @@ class RestrictedToolbox:
         ident, invalid = shell_stop_id(args)
         if invalid or ident is not None:
             return "error: id is not allowed for this skill"
+        if "read" in args or "wait" in args:
+            return "error: read and wait are not allowed for this skill"
         background = args.get("background", False)
         if background is True:
             return "error: background is not allowed for this skill"

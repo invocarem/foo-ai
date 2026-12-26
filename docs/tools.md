@@ -98,12 +98,14 @@ The nine default tools are `read_file`, `list_dir`, `glob`, `grep`, `write_file`
     "type": "function",
     "function": {
       "name": "shell",
-      "description": "Run a command in the workspace and return combined stdout and stderr. Set background to true to start it and return immediately; pass id to stop one. The user must approve a command before it runs. A command that should finish, including tests, leaves background unset. Prefer read_file, list_dir, glob, grep, and edit_file for file work.",
+      "description": "Run a command in the workspace and return combined stdout and stderr. Foreground commands time out after 120 seconds. Use background true for servers and long builds or tests. Use read to inspect output or wait for completion, and id alone to stop or clear a job. The user must approve a command before it runs. Prefer read_file, list_dir, glob, grep, and edit_file for file work.",
       "parameters": {
         "type": "object",
         "properties": {
-          "command": {"type": "string", "description": "Command to execute. Required unless id is set."},
-          "background": {"type": "boolean", "description": "Start the command and return immediately. Default false. Ignored when id is set."},
+          "command": {"type": "string", "description": "Command to execute. Required unless read or id is set."},
+          "background": {"type": "boolean", "description": "Start the command and return immediately. Default false."},
+          "read": {"type": "string", "description": "Return status and recent output for a job such as bg-1 without stopping it."},
+          "wait": {"type": "integer", "minimum": 0, "maximum": 120, "description": "Only with read. Wait up to this many seconds for exit. Default 0."},
           "id": {"type": "string", "description": "Stop this background command, such as bg-1. Does not ask."}
         }
       }
@@ -298,11 +300,14 @@ edited a.txt
 
 ## shell
 
-A call with a non-blank `id` stops that background command and ignores `command` and `background`; neither is validated. Strip `id` before the lookup. A missing `id`, JSON `null`, or a blank string is not a stop, so the call runs `command`. A present `id` that is not a string and not null returns `error: id is required` and does not run a command. Without a stop id, `command` must be a non-blank string, or the result is `error: command is required`; then `background` defaults to false, and a present value that is not a boolean returns `error: background must be a boolean`.
+Choose one operation per call. Strip job ids before lookup. A missing, null or blank `id` is ignored. Any other non-string `id` returns `error: id is required`. Validate the whole call before confirmation or any change to a job.
 
-Leave `background` unset when the command should finish and its output and exit status matter, including a test run. Set `background` to true for a process that should keep running, such as a development server.
+- **Run** requires a nonblank string `command` and an optional boolean `background` (default false). Otherwise return `error: command is required` or `error: background must be a boolean`, respectively. Use the foreground for quick checks and the background for servers, builds and tests likely to exceed 120 seconds.
+- **Stop or clear** with `{"id":"bg-1"}`. Combining a nonblank `id` with any of `command`, `background`, `read` or `wait` returns `error: use id alone to stop a job`.
+- **Read** with `{"read":"bg-1"}`. Combining `read` with `command` or `background` returns `error: read cannot run a command`. A blank or non-string value returns `error: read requires a background id`.
+- **Wait and read** with `{"read":"bg-1","wait":30}`. With no `read`, return `error: wait requires read`. The default is 0 (immediate). Reject other types and out-of-range values with `error: wait must be an integer from 0 to 120`. Return as soon as exit and final output are available or the wait expires. Expiration leaves the job running.
 
-The CLI confirms a command before the process starts. A background start is confirmed the same way; a stop does not ask and does not print the `$` line. Print a newline, `$ `, and the command on standard output, and flush. Then:
+The CLI confirms a command before the process starts. A background start is confirmed the same way; a read or stop does not ask and does not print the `$` line. Print a newline, `$ `, and the command on standard output, and flush. Then:
 
 | Condition | Result |
 | --- | --- |
@@ -319,7 +324,7 @@ An `a` or `all` answer belongs to the current request only. The next user messag
 
 A confirmed command runs through the system shell: `shell=True`, one command string, not a split argument list. On Windows the shell is `cmd.exe`. On POSIX it is `/bin/sh`. The working directory is the workspace. The environment is a copy of the current process environment.
 
-A command with `background` false or omitted has an empty standard input and a session and process group of its own, so it cannot read the prompt and cannot open the terminal: a command that would ask something — `ssh` about a host key, `sudo` for a password, an editor — fails instead of taking the keyboard. Output is captured into pipes either way, so there would be nothing to answer it with. Standard output and standard error are captured, not streamed. Decode with the platform's preferred encoding and strict errors. A decode error becomes `error: ` plus that exception. Join stdout and then stderr, `rstrip` the combined text, and append the exit status. When the combined text is non-empty the result is `{text}\n[exit {code}]`. When it is empty the result is `[exit {code}]`. Stop the process group after 120 seconds. Do not include partial output. The result is `error: Command '{command}' timed out after 120 seconds`.
+A command with `background` false or omitted has an empty standard input and a session and process group of its own, so it cannot read the prompt and cannot open the terminal: a command that would ask something — `ssh` about a host key, `sudo` for a password, an editor — fails instead of taking the keyboard. Output is captured into pipes either way, so there would be nothing to answer it with. Standard output and standard error are captured, not streamed. Decode with the platform's preferred encoding and strict errors. A decode error becomes `error: ` plus that exception. Join stdout and then stderr, `rstrip` the combined text, and append the exit status. When the combined text is non-empty the result is `{text}\n[exit {code}]`. When it is empty the result is `[exit {code}]`. Stop the process group after 120 seconds. Return `error: Command '{command}' timed out after 120 seconds. If safe to rerun, use background true and read the job.` followed by any captured output (stdout then stderr, replacing invalid bytes). Never retry automatically.
 
 The CLI prints a wait line on standard output while that command runs. Ten dots fill the line. One dot is printed every 12 seconds, which is the 120 second limit divided by ten, and flushed. When the command exits, or the limit is reached, the remaining dots are printed and the line ends. Ctrl-C stops the process group, leaves the dots already printed, and does not fill the line. A background start prints none. The page does not set this printer. A skill shell in the CLI uses the same printer.
 
@@ -327,7 +332,9 @@ A background start does not ask a second time beyond the confirmation above. Sta
 
 The host keeps at most 5 background commands, counting ones that are still running and ones that have already exited. A sixth start returns `error: too many background commands; stop one first` and does not start a process. A stop still runs when the list is full, and it frees a slot.
 
-Standard error is redirected into standard output, and the combined text is read while the process runs, decoded with the platform's preferred encoding, with invalid bytes replaced. The host keeps the last 20,000 characters. That text is not a tool result. The model receives only the start result, so it cannot verify readiness or startup errors. The user reads the output with `/jobs bg-1` or on the page. See [Agent loop](agent-loop.md) and [GUI](gui.md). When the process exits on its own, the entry stays and records the exit code. The model is not given another result.
+Standard error is redirected into standard output, and the combined text is read while the process runs, decoded with the platform's preferred encoding, with invalid bytes replaced. The host keeps the last 20,000 characters. Read flushed bytes even before a newline arrives. A job stays available after exit with its exit code. The model gets output only on a read. Return the same status, command and recent output as `/jobs bg-1`. An unknown job returns `error: no background command {id}`. Reading never removes the entry.
+
+For both reads and foreground timeouts, keep up to 10,000 characters of the header, then a blank line and the newest output without trailing CR or LF. Omit the blank line for empty output. If needed, prefix the shortened output with `…` and a newline, keeping the whole result within 20,000 characters.
 
 Stopping a running command kills its process tree and returns `stopped bg-1`. On Windows that is `taskkill /F /T` for the shell's pid. On POSIX the signal goes to the process group. An entry that has already exited is removed without a signal and the result is `cleared bg-1`. A stop removes the entry in both cases: `stopped` means a running process was signalled, and `cleared` means it had already exited. An unknown id returns `error: no background command {id}`. The tool stops one id. It does not stop every entry.
 
@@ -348,7 +355,7 @@ The id is the single argument after the command. `/stop bg-1 extra` looks up `bg
 
 `/reset` does not stop a background command. The list is not written to the session file. A new Foo AI process starts with an empty list, and a conversation after `/reset` is not told what is still running. Switching workspace stops every background command, then loads the other folder. A graceful exit stops them too; a crash or forced kill can leave them running. Interrupting a request, with Ctrl-C at the CLI or the request Stop on the page, does not stop them. The background list's Stop does.
 
-A skill shell rejects `background: true` with `error: background is not allowed for this skill` and rejects a non-blank `id`, or an `id` that is not a string and not null, with `error: id is not allowed for this skill`. A missing, null, or blank `id` is ignored. The `id` check comes first: when a real `id` and `background` are both set, the `id` error is the one returned. Neither call starts or stops a process. See [Skills](skills.md).
+After checking `id`, a skill shell rejects either `read` or `wait` with `error: read and wait are not allowed for this skill`. A skill shell rejects `background: true` with `error: background is not allowed for this skill` and rejects a non-blank `id`, or an `id` that is not a string and not null, with `error: id is not allowed for this skill`. A missing, null, or blank `id` is ignored. The `id` check comes first: when a real `id` and `background` are both set, the `id` error is the one returned. Neither call starts or stops a process. See [Skills](skills.md).
 
 ## todo_write
 

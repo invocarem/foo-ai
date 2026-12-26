@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import codecs
 import difflib
 import hashlib
-import io
 import json
 import locale
 import os
@@ -185,16 +185,18 @@ TOOL_SCHEMAS = [
             "name": "shell",
             "description": (
                 "Run a command in the workspace and return combined stdout and stderr. "
-                "Set background to true to start it and return immediately; pass id to stop one. "
-                "The user must approve a command before it runs. "
-                "A command that should finish, including tests, leaves background unset. "
+                "Foreground commands time out after 120 seconds. Use background true for servers "
+                "and long builds or tests. Use read to inspect output or wait for completion, "
+                "and id alone to stop or clear a job. The user must approve a command before it runs. "
                 "Prefer read_file, list_dir, glob, grep, and edit_file for file work."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "command": {"type": "string", "description": "Command to execute. Required unless id is set."},
-                    "background": {"type": "boolean", "description": "Start the command and return immediately. Default false. Ignored when id is set."},
+                    "command": {"type": "string", "description": "Command to execute. Required unless read or id is set."},
+                    "background": {"type": "boolean", "description": "Start the command and return immediately. Default false."},
+                    "read": {"type": "string", "description": "Return status and recent output for a job such as bg-1 without stopping it."},
+                    "wait": {"type": "integer", "minimum": 0, "maximum": 120, "description": "Only with read. Wait up to this many seconds for exit. Default 0."},
                     "id": {"type": "string", "description": "Stop this background command, such as bg-1. Does not ask."},
                 },
             },
@@ -648,6 +650,18 @@ def _stop_process(proc: subprocess.Popen, group: bool = False, pgid: int | None 
         pass
 
 
+def _with_tail(header: str, output: str) -> str:
+    """Keep the status and newest output inside the tool result budget."""
+    header = header[:RESULT_LIMIT // 2]
+    output = output.rstrip("\r\n")
+    if not output:
+        return header
+    room = RESULT_LIMIT - len(header) - 2
+    if len(output) > room:
+        output = "…\n" + output[-(room - 2):]
+    return header + "\n\n" + output
+
+
 def _job_status(job: dict) -> str:
     return "running" if job["status"] == "running" else f"exited {job['exit']}"
 
@@ -996,7 +1010,21 @@ class Toolbox:
         if invalid:
             return "error: id is required"
         if ident is not None:
+            if any(key in args for key in ("command", "background", "read", "wait")):
+                return "error: use id alone to stop a job"
             return self.stop_background(ident)
+        if "read" in args:
+            if "command" in args or "background" in args:
+                return "error: read cannot run a command"
+            wanted = args["read"]
+            if not isinstance(wanted, str) or not wanted.strip():
+                return "error: read requires a background id"
+            wait = args.get("wait", 0)
+            if type(wait) is not int or not 0 <= wait <= 120:
+                return "error: wait must be an integer from 0 to 120"
+            return self.read_background(wanted.strip(), wait)
+        if "wait" in args:
+            return "error: wait requires read"
         command = args.get("command")
         if not isinstance(command, str) or command.strip() == "":
             return "error: command is required"
@@ -1045,7 +1073,7 @@ class Toolbox:
                 "status": "running",
                 "exit": None,
                 "output": "",
-                "reader": None,
+                "done": threading.Event(),
             }
             self.jobs[ident] = job
             reader = threading.Thread(
@@ -1054,7 +1082,6 @@ class Toolbox:
                 name=f"foo-ai-{ident}",
                 daemon=True,
             )
-            job["reader"] = reader
         reader.start()
         self._notify_jobs()
         return f"started {ident}\n{command}"
@@ -1062,29 +1089,20 @@ class Toolbox:
     def _read_background(self, job: dict) -> None:
         """Read a background process until EOF, keeping the last 20,000 characters."""
         proc = job["proc"]
-        stream = None
         try:
             if proc.stdout is not None:
-                stream = io.TextIOWrapper(
-                    proc.stdout,
-                    encoding=locale.getpreferredencoding(False),
-                    errors="replace",
-                    newline="",
-                )
-                while True:
-                    chunk = stream.readline()
-                    if not chunk:
-                        break
-                    with self._jobs_lock:
-                        job["output"] = (job["output"] + chunk)[-RESULT_LIMIT:]
+                decoder = codecs.getincrementaldecoder(locale.getpreferredencoding(False))("replace")
+                with proc.stdout as stream:
+                    while True:
+                        data = stream.read1(8192)
+                        chunk = decoder.decode(data, final=not data)
+                        with self._jobs_lock:
+                            job["output"] = (job["output"] + chunk)[-RESULT_LIMIT:]
+                        if not data:
+                            break
         except (OSError, ValueError):
             pass
         finally:
-            if stream is not None:
-                try:
-                    stream.close()
-                except (OSError, ValueError):
-                    pass
             try:
                 proc.wait()
             except OSError:
@@ -1092,7 +1110,19 @@ class Toolbox:
             with self._jobs_lock:
                 job["status"] = "exited"
                 job["exit"] = proc.returncode
+                job["done"].set()
             self._notify_jobs()
+
+    def read_background(self, ident: str, wait: int) -> str:
+        with self._jobs_lock:
+            job = self.jobs.get(ident)
+        if job is None:
+            return f"error: no background command {ident}"
+        if wait:
+            job["done"].wait(wait)
+        with self._jobs_lock:
+            header = f"{ident} {_job_status(job)}\n{job['command']}"
+            return _with_tail(header, job["output"])
 
     def jobs_state(self) -> list[dict]:
         with self._jobs_lock:
@@ -1113,7 +1143,7 @@ class Toolbox:
             job = self.jobs.pop(ident, None)
         if job is None:
             return f"error: no background command {ident}"
-        running = job["status"] == "running" and job["proc"].poll() is None
+        running = job["status"] == "running" and (job["pgid"] is not None or job["proc"].poll() is None)
         if running:
             _stop_process(job["proc"], group=True, pgid=job.get("pgid"))
         self._notify_jobs()
@@ -1125,7 +1155,7 @@ class Toolbox:
             self.jobs.clear()
         results: list[tuple[str, str]] = []
         for job in jobs:
-            running = job["status"] == "running" and job["proc"].poll() is None
+            running = job["status"] == "running" and (job["pgid"] is not None or job["proc"].poll() is None)
             if running:
                 _stop_process(job["proc"], group=True, pgid=job.get("pgid"))
             results.append((job["id"], "stopped" if running else "cleared"))
@@ -1191,11 +1221,7 @@ class Toolbox:
             while True:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    if proc.poll() is not None:
-                        out, err = proc.communicate(timeout=1)
-                    else:
-                        out, err = b"", b""
-                        timed_out = True
+                    timed_out = True
                     break
                 try:
                     out, err = proc.communicate(timeout=min(step, remaining))
@@ -1214,8 +1240,9 @@ class Toolbox:
         if timed_out:
             _stop_process(proc, group=True, pgid=pgid)
             try:
-                proc.communicate(timeout=5)
-            except subprocess.TimeoutExpired:
+                out, err = proc.communicate(timeout=5)
+            except subprocess.TimeoutExpired as exc:
+                out, err = exc.output or b"", exc.stderr or b""
                 for stream in (proc.stdout, proc.stderr):
                     if stream is not None:
                         try:
@@ -1223,8 +1250,13 @@ class Toolbox:
                         except (OSError, ValueError):
                             pass
             except (OSError, ValueError):
-                pass
-            return f"error: Command '{command}' timed out after {SHELL_TIMEOUT_SECONDS} seconds"
+                out, err = b"", b""
+            header = (
+                f"error: Command '{command}' timed out after {SHELL_TIMEOUT_SECONDS} seconds. "
+                "If safe to rerun, use background true and read the job."
+            )
+            encoding = locale.getpreferredencoding(False)
+            return _with_tail(header, (out + err).decode(encoding, errors="replace"))
         encoding = locale.getpreferredencoding(False)
         try:
             out_text = out.decode(encoding)

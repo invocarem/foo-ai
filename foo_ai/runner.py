@@ -60,6 +60,7 @@ def run_until(agent, prompt, command, seconds):
     if not hasattr(signal, "setitimer"):
         raise ChatError("Blocked: --until requires POSIX interval timers")
     budget = Budget(agent.max_steps)
+    existing = {job["id"] for job in agent.toolbox.jobs_state()}
     previous = signal.signal(signal.SIGALRM, _expired)
     token = active_run.set(budget)
     try:
@@ -91,3 +92,6 @@ def run_until(agent, prompt, command, seconds):
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, previous)
         active_run.reset(token)
+        for job in agent.toolbox.jobs_state():
+            if job["id"] not in existing:
+                agent.toolbox.stop_background(job["id"])

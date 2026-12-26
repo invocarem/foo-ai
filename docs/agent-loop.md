@@ -137,7 +137,7 @@ Run the supplied command through the shell in the workspace with closed input. T
 
 On exit 0 print `Check passed` and exit 0. Otherwise report the exit code and last 20,000 bytes of merged output on standard error. If steps remain, repeat the original request in the next user message so its constraints survive context eviction. Include the check command, exit code and output from the latest failure only.
 
-Ordinary tool mistakes are retryable. Denied shell approval, dismissed or unavailable `ask`, and provider failures including failed summaries stop immediately with `Blocked` and the reason. Report `Budget exhausted` with the limiting flag when time or steps run out without a pass. Interrupt a running check and kill its process group on timeout or Ctrl-C.
+Ordinary tool mistakes are retryable. Denied shell approval, dismissed or unavailable `ask`, and provider failures including failed summaries stop immediately with `Blocked` and the reason. Report `Budget exhausted` with the limiting flag when time or steps run out without a pass. Interrupt a running check and kill its process group on timeout or Ctrl-C. A background wait counts against the same elapsed-time budget. On every exit from `--until`, stop and clear jobs the run started, leaving any earlier jobs alone.
 
 Exit codes:
 

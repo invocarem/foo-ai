@@ -93,7 +93,7 @@ The local check guides the next attempt. The model can edit files that the check
 
 ### 3. Read background commands
 
-Let the model read the same status and recent output a person sees with `/jobs bg-1`, through the existing `shell` tool. Today a nonblank `id` stops the job. Make reading and stopping unambiguous and reject conflicting arguments before touching the job. Cap the read at the `shell` result limit or a tail window, so a chatty server does not fill the context.
+Keep the 120-second foreground limit and return recent output on timeout. Use the existing `shell` tool for long builds, tests and servers. Read the status and recent output shown by `/jobs bg-1`, optionally waiting up to 120 seconds for completion. Reject conflicting operations before touching the job. Bound the result and retain the newest output. Clean up jobs started by `--until` when the run ends.
 
 **Done when** the agent starts a server, reads its log without stopping it, finds an error and fixes it.
 
@@ -178,7 +178,7 @@ The overnight result is a branch the user can review in the morning. Isolation c
 | --- | --- |
 | 1. Measure real tasks | Six scenarios implemented. `flappy-build-001` scored 98.75, `fix-flappsy-bugs-001` and `vision-001` scored 100, and `knuth-exact-cover-003` scored 96 (100 on regrade). `foo-from-docs-004` scored 97.8 and finished within budget (40/41 hidden checks; the remaining failure is the one-shot `ChatError` newline, which the specification does not state). `dragonscale-from-docs-001` is running. |
 | 2. Run until a check passes | [Implemented for the POSIX CLI](agent-loop.md#checked-one-shot-runs). Scripted tests cover repair and exhaustion. A live multi-attempt trial remains. |
-| 3. Read background commands | Not started |
+| 3. Read background commands | Implemented, live server repair trial pending |
 | 4. Keep notes | Not started |
 | 5. Learn skills safely | Not started |
 | 6. Let skills call skills | Not started |

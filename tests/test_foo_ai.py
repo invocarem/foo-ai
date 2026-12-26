@@ -1512,7 +1512,7 @@ class ToolTests(unittest.TestCase):
         self.assertNotIn("required", TOOL_SCHEMAS[6]["function"]["parameters"])
         self.assertEqual(
             list(TOOL_SCHEMAS[6]["function"]["parameters"]["properties"]),
-            ["command", "background", "id"],
+            ["command", "background", "read", "wait", "id"],
         )
 
     def test_argument_errors(self):
@@ -1715,9 +1715,11 @@ class ToolTests(unittest.TestCase):
         with mock.patch("foo_ai.tools.SHELL_TIMEOUT_SECONDS", 1):
             slow = self.box.run(
                 "shell",
-                {"command": f"\"{sys.executable}\" -c \"import time; time.sleep(30)\""},
+                {"command": f"\"{sys.executable}\" -c \"import time, sys; print('out', flush=True); print('err', file=sys.stderr, flush=True); time.sleep(30)\""},
             )
         self.assertIn("timed out after 1 seconds", slow)
+        self.assertTrue(slow.endswith("out\nerr"), slow)
+        self.assertIn("background", slow)
         denied = Toolbox(self.workspace, confirm=lambda command: False)
         self.assertEqual(denied.run("shell", {"command": "echo hi"}), "error: command not approved")
         self.assertEqual(self.box.run("shell", {"command": "  "}), "error: command is required")
@@ -1812,7 +1814,7 @@ class ToolTests(unittest.TestCase):
     def test_shell_background_lifecycle_and_jobs_text(self):
         script = self.workspace / "bg.py"
         script.write_text(
-            "import time\nprint('ready', flush=True)\ntime.sleep(30)\n",
+            "import time\nprint('ready', end='', flush=True)\ntime.sleep(30)\n",
             encoding="utf-8",
             newline="\n",
         )
@@ -1833,6 +1835,13 @@ class ToolTests(unittest.TestCase):
         self.assertIn("ready", state[0]["output"])
         self.assertIn("bg-1 running\n", format_jobs(state))
         self.assertIn("ready", format_jobs(state, "bg-1"))
+        self.box.confirm = lambda command: self.fail("unexpected confirmation")
+        self.assertEqual(self.box.run("shell", {"read": " bg-1 "}), format_jobs(state, "bg-1"))
+        self.assertEqual(self.box.run("shell", {"read": "bg-1", "wait": 1}), format_jobs(state, "bg-1"))
+        for bad in ({"id": "bg-1"}, {"background": False}, {"command": "echo wrong"},
+                    {"wait": True}, {"wait": -1}, {"wait": 121}, {"wait": 0.5}, {"read": ""}):
+            self.assertTrue(self.box.run("shell", {"read": "bg-1", **bad}).startswith("error:"))
+        self.assertEqual(self.box.run("shell", {"wait": 1, "command": "echo wrong"}), "error: wait requires read")
         self.assertEqual(self.box.run("shell", {"id": "bg-1"}), "stopped bg-1")
         self.assertEqual(self.box.jobs_state(), [])
         self.assertEqual(format_jobs([], None), "background: (none)")
@@ -1866,8 +1875,24 @@ class ToolTests(unittest.TestCase):
         )
         self.assertTrue(self.box.run("shell", {"command": command, "background": True}).startswith("started bg-2\n"))
         result = self.box.run("shell", {"id": "bg-2", "command": "x", "background": "yes"})
-        self.assertIn(result, {"stopped bg-2", "cleared bg-2"})
+        self.assertEqual(result, "error: use id alone to stop a job")
+        self.assertIn(self.box.run("shell", {"id": "bg-2"}), {"stopped bg-2", "cleared bg-2"})
         self.assertEqual(self.box.jobs_state(), [])
+
+    def test_background_wait_returns_final_tail(self):
+        command = f'"{sys.executable}" -c "import sys; print(7 * 123); print(9876, file=sys.stderr); sys.exit(7)"'
+        self.box.start_background(command)
+        result = self.box.run("shell", {"read": "bg-1", "wait": 5})
+        self.assertTrue(result.startswith("bg-1 exited 7"), result)
+        self.assertIn("861", result)
+        self.assertIn("9876", result)
+        self.assertEqual(self.box.run("shell", {"read": "bg-1"}), result)
+        self.assertEqual(self.box.run("shell", {"read": "bg-9"}), "error: no background command bg-9")
+        self.box.start_background(f'"{sys.executable}" -c "print(20001 * str(1), 4321)"')
+        result = self.box.run("shell", {"read": "bg-2", "wait": 5})
+        self.assertLessEqual(len(result), 20000)
+        self.assertTrue(result.startswith("bg-2 exited 0"))
+        self.assertTrue(result.endswith("4321"))
 
     def test_shell_background_limit_and_close(self):
         script = self.workspace / "sleep.py"
@@ -2723,6 +2748,16 @@ class AgentTests(unittest.TestCase):
             self.assertEqual(retry.count(task), 1)
             self.assertEqual(retry.count("failed (exit 7)"), 1)
             self.assertTrue(retry.endswith("missing"))
+
+    @unittest.skipUnless(os.name == "posix", "requires interval timers")
+    def test_until_deadline_interrupts_background_wait_and_stops_job(self):
+        agent, _, _, _, _ = self._agent([
+            tool_call("shell", '{"command":"sleep 30","background":true}'),
+            tool_call("shell", '{"read":"bg-1","wait":120}'),
+        ])
+        with self.assertRaisesRegex(ChatError, "max-seconds"):
+            run_until(agent, "test", "true", 0.5)
+        self.assertEqual(agent.toolbox.jobs_state(), [])
 
     @unittest.skipUnless(os.name == "posix", "requires interval timers")
     def test_until_limits_and_blockers(self):
@@ -5629,6 +5664,9 @@ class SkillTests(unittest.TestCase):
             raise AssertionError(value)
 
         box = RestrictedToolbox(Toolbox(self.workspace, confirm), ("shell",), (prefix,))
+        for fields in ({"read": "bg-1"}, {"wait": 1}):
+            self.assertEqual(box.run("shell", {"command": command, **fields}),
+                             "error: read and wait are not allowed for this skill")
         self.assertIn("123", box.run("shell", {"command": command}))
         self.assertEqual(box.run("shell", {"command": "echo hi"}), "error: command is not allowed for this skill")
         self.assertEqual(
