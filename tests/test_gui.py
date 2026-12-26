@@ -717,6 +717,35 @@ class GuiServerTests(unittest.TestCase):
         self.hub.approve(False)
         poll(self.base, finished)
 
+    def test_status_and_pwd_run_locally(self):
+        # The desktop hub's ``status`` attribute is the request state, so the
+        # /status command lives in its own method.
+        with mock.patch("foo_ai.gui.hub._branch", return_value="feature"):
+            status, body = request(self.base, "/api/ask", {"text": "/status"})
+        self.assertEqual(status, 200)
+        result = json.loads(body)
+        expected = (
+            f"{self.workspace}\nhome · DeepSeek-V4.1-Flash-1017\nBranch feature"
+        )
+        self.assertEqual(result, {"ok": True, "note": expected})
+        self.assertEqual(self.client.seen, [])
+        _, events = poll(
+            self.base, lambda seen: any(event["kind"] == "notice" for event in seen)
+        )
+        notices = [event["text"] for event in events if event["kind"] == "notice"]
+        self.assertIn(expected, notices)
+        status, body = request(self.base, "/api/command", {"command": "/pwd"})
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            json.loads(body), {"ok": True, "note": str(self.workspace)}
+        )
+        status, body = request(self.base, "/api/command", {"command": "/nothing"})
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            json.loads(body), {"ok": False, "error": "unknown command '/nothing'"}
+        )
+        self.assertEqual(self.client.seen, [])
+
     def test_reset_archives_the_conversation(self):
         self.client.rounds = [answer("hello")]
         request(self.base, "/api/ask", {"text": "hi"})
@@ -1972,6 +2001,96 @@ class ChannelTests(unittest.TestCase):
             ("user", "run the tests"),
             [(event["kind"], event["text"]) for event in self.hub.events],
         )
+
+    def test_local_commands_from_the_phone_answer_on_the_channel(self):
+        name = self.join()
+        self.service.post("/status", to=name)
+        provider = self.hub.agent.provider
+        status = "\n".join(
+            [str(self.workspace), f"{provider.name} · {provider.model}"]
+        )
+        self.assertTrue(
+            self.service.wait_for(
+                lambda: any(
+                    entry["role"] == "assistant" and entry["text"] == status
+                    for entry in self.service.log()
+                )
+            ),
+            self.service.log(),
+        )
+        self.service.post("/pwd", to=name)
+        self.assertTrue(
+            self.service.wait_for(
+                lambda: any(
+                    entry["role"] == "assistant"
+                    and entry["text"] == str(self.workspace)
+                    for entry in self.service.log()
+                )
+            ),
+            self.service.log(),
+        )
+        roles = [(entry["role"], entry["text"], entry["name"]) for entry in self.service.log()]
+        self.assertIn(("user", "/status", name), roles)
+        self.assertIn(("user", "/pwd", name), roles)
+        self.assertEqual(self.client.seen, [])
+
+    def test_reset_from_the_phone_answers_on_the_channel(self):
+        name = self.join()
+        self.service.post("/reset", to=name)
+        self.assertTrue(
+            self.service.wait_for(
+                lambda: any(
+                    entry["role"] == "assistant"
+                    and entry["text"].startswith("Conversation cleared.")
+                    for entry in self.service.log()
+                )
+            ),
+            self.service.log(),
+        )
+        roles = [(entry["role"], entry["text"], entry["name"]) for entry in self.service.log()]
+        self.assertIn(("user", "/reset", name), roles)
+
+    def test_jobs_and_stop_from_the_phone_answer_on_the_channel(self):
+        script = self.workspace / "bg.py"
+        script.write_text(
+            "import time\nprint('ready', flush=True)\ntime.sleep(30)\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        self.assertTrue(self.hub.set_settings(yes=True)["ok"])
+        self.addCleanup(self.hub.agent.toolbox.close_jobs)
+        command = f'"{sys.executable}" "{script}"'
+        self.assertTrue(
+            self.hub.agent.toolbox.run(
+                "shell", {"command": command, "background": True}
+            ).startswith("started bg-1\n")
+        )
+        name = self.join()
+        self.service.post("/jobs", to=name)
+        self.assertTrue(
+            self.service.wait_for(
+                lambda: any(
+                    entry["role"] == "assistant"
+                    and "bg-1 running" in entry["text"]
+                    and command in entry["text"]
+                    for entry in self.service.log()
+                )
+            ),
+            self.service.log(),
+        )
+        self.service.post("/stop bg-1", to=name)
+        self.assertTrue(
+            self.service.wait_for(
+                lambda: any(
+                    entry["role"] == "assistant" and entry["text"] == "stopped bg-1"
+                    for entry in self.service.log()
+                )
+            ),
+            self.service.log(),
+        )
+        roles = [(entry["role"], entry["text"], entry["name"]) for entry in self.service.log()]
+        self.assertIn(("user", "/jobs", name), roles)
+        self.assertIn(("user", "/stop bg-1", name), roles)
 
     def test_resume_from_the_phone_answers_the_unfinished_turn(self):
         self.client.rounds.extend(

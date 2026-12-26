@@ -826,23 +826,6 @@ function jobStatus(item) {
   return item.status === 'running' ? 'running' : `exited ${item.exit}`;
 }
 
-function formatJobs(items, ident) {
-  const list = Array.isArray(items) ? items : [];
-  if (ident) {
-    const wanted = ident.trim();
-    const job = list.find((item) => item.id === wanted);
-    if (!job) return `error: no background command ${wanted}`;
-    let block = `${job.id} ${jobStatus(job)}\n${job.command || ''}`;
-    const output = String(job.output || '').replace(/[\r\n]+$/, '');
-    if (output) block += `\n\n${output}`;
-    return block;
-  }
-  if (list.length === 0) return 'background: (none)';
-  return list
-    .map((job) => `${job.id} ${jobStatus(job)}\n${job.command || ''}`)
-    .join('\n\n');
-}
-
 function renderBackground(items) {
   const list = Array.isArray(items) ? items : [];
   state.background = list;
@@ -900,36 +883,11 @@ async function stopBackground(id) {
 }
 
 async function handleBackgroundCommand(text) {
-  const [word, ...rest] = text.split(/\s+/);
-  const ident = rest.join(' ');
-  if (word === '/jobs') {
-    await loadState();
-    logActivity('notice', formatJobs(state.background, ident || null));
-    pollNow();
-    return;
-  }
-  await loadState();
-  const previous = state.background.slice();
-  let result;
   try {
-    result = await postJson('/api/shell/stop', ident ? { id: ident } : {});
+    const result = await postJson('/api/command', { command: text });
+    if (!result.ok) logActivity('notice', result.error || 'the command was refused');
   } catch (error) {
     logActivity('notice', String(error.message || error));
-    return;
-  }
-  if (!result.ok) {
-    logActivity('notice', result.error || 'the stop was refused');
-  } else {
-    const statuses = new Map();
-    for (const jobID of result.stopped || []) statuses.set(jobID, 'stopped');
-    for (const jobID of result.cleared || []) statuses.set(jobID, 'cleared');
-    const lines = [];
-    for (const item of previous) {
-      const status = statuses.get(item.id);
-      if (status) lines.push(`${status} ${item.id}`);
-    }
-    if (lines.length === 0) logActivity('notice', 'background: (none)');
-    else for (const line of lines) logActivity('notice', line);
   }
   await loadState();
   pollNow();
@@ -996,6 +954,8 @@ async function send() {
       return;
     } else if (text === '/resume') {
       result = await postJson('/api/resume', {});
+    } else if (text === '/pwd' || text === '/status') {
+      result = await postJson('/api/command', { command: text });
     } else if (skill && state.skills.includes(skill)) {
       result = await postJson('/api/slash', { command: text });
     } else {

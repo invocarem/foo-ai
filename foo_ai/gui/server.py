@@ -293,6 +293,16 @@ class Handler(BaseHTTPRequestHandler):
         hub = self.server.hub
         if path == "/api/ask":
             return self._json(hub.ask(_text(body.get("text"))))
+        if path == "/api/command":
+            command = _text(body.get("command"))
+            result = hub.command(command)
+            if result is None:
+                return self._json({"ok": False, "error": f"unknown command {command!r}"})
+            return self._json(result)
+        if path == "/api/pwd":
+            return self._json(hub.pwd())
+        if path == "/api/status":
+            return self._json(hub.status_command())
         if path == "/api/slash":
             return self._json(hub.slash(_text(body.get("command"))))
         if path == "/api/reset":

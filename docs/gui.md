@@ -118,13 +118,15 @@ still waiting reopens if the page is reloaded.
 
 `Enter` sends and `Shift+Enter` adds a line. `Ctrl+,` opens settings, `[` and `]`
 collapse the side panes, and `Esc` dismisses a question or closes a sheet.
-`/reset` archives the conversation, `/resume` answers the unfinished turn in
-the transcript, `/exit` closes the window, `/jobs` and `/stop` list and stop
-background commands, and a loaded skill runs as `/name arguments`. Any other
-line, including one that begins with `/`, is a user message, as in the CLI. The
-page handles `/jobs` and `/stop` itself: it reads the `background` array from
-`/api/state`, prints the same text as the CLI into the activity log, and posts
-`/api/shell/stop` for a stop. `/resume` posts `/api/resume`, which draws a
+`/pwd` prints the workspace path, `/status` prints the path, provider, model
+and branch, `/reset` archives the conversation, `/resume` answers the
+unfinished turn in the transcript, `/exit` closes the window, `/jobs` and
+`/stop` list and stop background commands, and a loaded skill runs as
+`/name arguments`. Any other line, including one that begins with `/`, is a
+user message, as in the CLI. The page posts the local commands `/pwd`,
+`/status`, `/jobs`, and `/stop` to `/api/command`: it answers with the same
+text as the CLI, writes that text into the activity log, and posts the command
+and its reply to a joined channel. `/resume` posts `/api/resume`, which draws a
 `/resume` user line and streams the answer the way any turn's does. Reloading
 the page draws the stored transcript, which has the answer and no `/resume`
 line.
@@ -218,7 +220,9 @@ The page is a document plus a small JSON API. Every write is a `POST` with
 | `GET /api/history` | The resumed transcript, one object per stored message. |
 | `GET /api/events?after=N` | The events after sequence `N`, the status, the pending command, the background list, and the last context line. The background list is the same `background` array `GET /api/state` returns. |
 | `GET /api/browse?path=DIR` | The folders under one directory, for the workspace picker: `{"ok": true, "path": "...", "parent": "..." or null, "entries": [{"name": "...", "path": "..."}]}`. No `path` reads the open workspace, a file path names its own folder, and a path that is not there answers `{"ok": false, "error": "no such folder: ..."}`. |
-| `POST /api/ask` | `{"text": "..."}` starts one request. |
+| `POST /api/ask` | `{"text": "..."}` starts one request. A local built-in command runs as it does at the prompt instead. |
+| `POST /api/command` | `{"command": "/status"}` runs a local built-in command (`/pwd`, `/status`, `/reset`, `/resume`, `/jobs`, or `/stop`) and answers as the prompt does. A line that is not a built-in answers `{"ok": false, "error": "unknown command '...'"}`. |
+| `POST /api/pwd`, `POST /api/status` | Run `/pwd` or `/status` alone. |
 | `POST /api/slash` | `{"command": "/review focus"}` runs a loaded skill. |
 | `POST /api/reset` | Archives the session file and starts a new conversation. |
 | `POST /api/resume` | Answers the unfinished turn in the transcript without adding a user message. An empty or finished transcript answers `{"ok": false, "error": "nothing to resume"}`. |
@@ -340,7 +344,9 @@ menu names it. The page polls only while it is idle: a command sent during a
 request stays on the service until that request ends, and one taken in the
 moment a request started is held and run at the next idle turn. A command runs
 as if it had been typed, so the transcript shows it, the page shows the turn,
-and the exchange is posted back for the phone.
+and the exchange is posted back for the phone. A local command posts its line
+and its reply the same way, so `/pwd`, `/status`, `/reset`, `/jobs`, and `/stop`
+answer on the phone too.
 
 A workspace switch moves the identity and keeps the name: the page sends the
 new folder's label and `.foo-ai/channel-id` to `POST /update`, so the slot is
@@ -351,8 +357,9 @@ is left and `channel failed: …` is written in the activity log.
 
 Presence follows the session: `busy` while a request runs, `waiting` while an
 approval bar or an `ask` question holds it, so the phone says `Foo needs you.`
-for that name, and `idle` when nothing runs. `/reset`, `/resume`, `/jobs`,
-`/stop`, a loaded skill, and `/exit` work as they do at the prompt; `/exit`
+for that name, and `idle` when nothing runs. `/pwd`, `/status`, `/reset`,
+`/resume`, `/jobs`, `/stop`, a loaded skill, and `/exit` work as they do at the
+prompt, and their command line and reply are posted for the phone; `/exit`
 leaves the channel and leaves the desktop running, because the page has no
 prompt to quit.
 

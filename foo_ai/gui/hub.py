@@ -27,6 +27,7 @@ import threading
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from foo_ai import terminal
 from foo_ai.agent import Agent
 from foo_ai.channel import (
     ChannelClient,
@@ -135,6 +136,11 @@ class Cancelled(BaseException):
 
 def _text(value: object) -> str:
     return value if isinstance(value, str) else ""
+
+
+def _branch(workspace: Path) -> str:
+    """The current git branch, read the way the console program's display reads it."""
+    return terminal._branch(workspace)
 
 
 def _number(text: str | None) -> float:
@@ -292,15 +298,8 @@ class ChannelRunner:
             self.hub.notice("channel: left the channel on /exit")
             self.hub.disconnect_channel()
             return
-        if command == "/reset":
-            result = self.hub.reset()
-        elif command == "/resume":
-            result = self.hub.resume()
-        elif command == "/jobs" or command.startswith("/jobs "):
-            result = self.hub.jobs(command[len("/jobs"):].strip())
-        elif command == "/stop" or command.startswith("/stop "):
-            result = self.hub.stop_command(command[len("/stop"):].strip())
-        else:
+        result = self.hub.command(command)
+        if result is None:
             skills = self.hub.skills
             if skills is not None and match_slash(command, skills) is not None:
                 result = self.hub.slash(command)
@@ -315,7 +314,9 @@ class ChannelRunner:
                         )
                 return
         if not result.get("ok"):
-            self.hub.notice(f"channel: {result.get('error') or 'the command was refused'}")
+            reason = result.get("error") or "the command was refused"
+            self.hub.notice(f"channel: {reason}")
+            self.hub._reply(command, reason)
 
 
 class Hub:
@@ -628,7 +629,27 @@ class Hub:
         text = text.strip()
         if text == "":
             return {"ok": False, "error": "the prompt is empty"}
+        local = self.command(text)
+        if local is not None:
+            return local
         return self._launch(lambda: self.agent.ask(text), prompt=text)
+
+    def command(self, text: str) -> dict | None:
+        """Run one local built-in command, or return ``None`` for another line."""
+        command = text.strip()
+        if command == "/pwd":
+            return self.pwd()
+        if command == "/status":
+            return self.status_command()
+        if command == "/reset":
+            return self.reset()
+        if command == "/resume":
+            return self.resume()
+        if command == "/jobs" or command.startswith("/jobs "):
+            return self.jobs(command[len("/jobs"):].strip())
+        if command == "/stop" or command.startswith("/stop "):
+            return self.stop_command(command[len("/stop"):].strip())
+        return None
 
     def slash(self, command: str) -> dict:
         command = command.strip()
@@ -817,6 +838,11 @@ class Hub:
     def notice(self, text: str) -> None:
         """One line in the activity log, without failing anything."""
         self._emit("notice", text)
+
+    def _reply(self, command: str, text: str) -> None:
+        """Post a local command and its reply to the channel, when one is on."""
+        self._publish("user", command)
+        self._publish("assistant", text)
 
     def _presence(self, state: str) -> None:
         """Tell the service what this session is doing, when a channel is on."""
@@ -1023,21 +1049,59 @@ class Hub:
                 return
         self.notice(f"Channel {name} · {label}")
 
+    def pwd(self) -> dict:
+        """``/pwd``: the resolved workspace path, as the prompt prints it."""
+        path = str(self.workspace)
+        self.notice(path)
+        self._reply("/pwd", path)
+        return {"ok": True, "note": path}
+
+    def status_command(self) -> dict:
+        """``/status``: the path, provider, model, and branch when there is one."""
+        with self._lock:
+            workspace = self.workspace
+            agent = self.agent
+        if agent is None:
+            return {"ok": False, "error": "the session is not loaded"}
+        provider = agent.provider
+        lines = [str(workspace), f"{provider.name} · {provider.model}"]
+        branch = _branch(workspace)
+        if branch:
+            lines.append(f"Branch {branch}")
+        text = "\n".join(lines)
+        self.notice(text)
+        self._reply("/status", text)
+        return {"ok": True, "note": text}
+
     def jobs(self, ident: str) -> dict:
         """``/jobs`` from the channel: the background commands, as the prompt prints them."""
         with self._lock:
             agent = self.agent
         if agent is None:
             return {"ok": False, "error": "the session is not loaded"}
-        self.notice(format_jobs(agent.toolbox.jobs_state(), ident or None))
+        output = format_jobs(agent.toolbox.jobs_state(), ident or None)
+        self.notice(output)
+        self._reply(f"/jobs {ident}".strip(), output)
         return {"ok": True}
 
     def stop_command(self, ident: str) -> dict:
-        """``/stop`` from the channel, reported in the activity log."""
+        """``/stop`` from the channel, reported as the prompt does."""
         result = self.stop_background(ident or None)
+        command = f"/stop {ident}".strip()
         if result.get("ok"):
-            names = list(result.get("stopped") or []) + list(result.get("cleared") or [])
-            self.notice("background: " + (", ".join(names) if names else "nothing was running"))
+            stopped = list(result.get("stopped") or [])
+            cleared = list(result.get("cleared") or [])
+            if ident:
+                status = "stopped" if ident in stopped else "cleared"
+                lines = [f"{status} {ident}"]
+            else:
+                lines = [f"stopped {name}" for name in stopped]
+                lines += [f"cleared {name}" for name in cleared]
+                if not lines:
+                    lines = ["background: (none)"]
+            output = "\n".join(lines)
+            self.notice(output)
+            self._reply(command, output)
         return result
 
     # ------------------------------------------------------------- settings
@@ -1285,6 +1349,7 @@ class Hub:
                 return {"ok": False, "error": "a request is running"}
             note = self.agent.reset()
         self._emit("reset", note)
+        self._reply("/reset", note)
         return {"ok": True, "note": note}
 
     def stop_background(self, raw_id: str | None) -> dict:
