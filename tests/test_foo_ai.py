@@ -6,6 +6,8 @@ import base64
 import io
 import json
 import os
+import select
+import signal
 import socket
 import subprocess
 import sys
@@ -2766,6 +2768,25 @@ class AgentTests(unittest.TestCase):
             self.assertEqual(retry.count(task), 1)
             self.assertEqual(retry.count("failed (exit 7)"), 1)
             self.assertTrue(retry.endswith("missing"))
+
+    @unittest.skipUnless(os.name == "posix", "requires interval timers")
+    def test_until_stops_children_of_a_passing_check(self):
+        agent, _, _, _, workspace = self._agent([answer("done")])
+        # The child inherits the writer. EOF proves it exited even if it is
+        # still waiting to be reaped, which a PID existence check can't tell.
+        fifo = workspace / "lifetime"
+        os.mkfifo(fifo)
+        with os.fdopen(os.open(fifo, os.O_RDONLY | os.O_NONBLOCK), "rb") as reader:
+            check = "exec > lifetime; sleep 10 & echo $! > child.pid; exit 0"
+            run_until(agent, "test", check, 5)
+            if not select.select([reader], [], [], 1)[0]:
+                pid = int((workspace / "child.pid").read_text())
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                self.fail("the check's child outlived a successful --until run")
+            self.assertEqual(reader.read(), b"")
 
     @unittest.skipUnless(os.name == "posix", "requires interval timers")
     def test_until_deadline_interrupts_background_wait_and_stops_job(self):

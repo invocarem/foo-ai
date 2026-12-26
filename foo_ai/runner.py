@@ -51,6 +51,9 @@ def _check(workspace, command):
             _stop_process(proc, group=True)
             proc.wait()
             raise
+        # A child the check left behind keeps the session's group alive after
+        # the shell exits, so stop the group whether the check passed or failed.
+        _stop_process(proc, group=True)
         size = log.seek(0, 2)
         log.seek(max(0, size - RESULT_LIMIT))
         return code, log.read(RESULT_LIMIT).decode(errors="replace")
