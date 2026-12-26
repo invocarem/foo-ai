@@ -10,6 +10,12 @@ the standard library.
 python -m foo_ai.gui
 ```
 
+Run that from a source checkout, or from the desktop app in
+[the desktop window](#the-desktop-window), which copies `foo_ai/` beside its
+executable. The released `foo-ai` wheel carries only the CLI, so it installs no
+`foo-ai-desktop` command and the page is not in it: `python -m foo_ai.gui` is
+how the page starts.
+
 That command reads the provider and the workspace the way `python -m foo_ai`
 does, prints one line
 
@@ -17,8 +23,10 @@ does, prints one line
 foo-ai-desktop: http://127.0.0.1:8765/
 ```
 
-and opens that address in a browser. `--no-browser` skips the browser, which is
-what the desktop shell uses. Run this module from a source checkout. The CLI wheel excludes the desktop page.
+and opens that address in a browser. The `foo-ai-desktop:` prefix is the line
+the program announces with, and not a command: the desktop shell reads that line
+to find the address the page took. `--no-browser` skips the browser, which is
+what the desktop shell uses.
 
 A second launch does not start another server. The settings directory holds
 one lock for the life of the process, and the operating system releases it
@@ -381,8 +389,8 @@ The page can run shell commands, including background ones, so the server is nar
 - Every `POST` must carry `Content-Type: application/json` and, when a browser
   sends one, an `Origin` equal to that host. A page of another origin cannot
   drive the agent.
-- `GET /static/<file>` serves one file name in the package directory. There is
-  no path traversal.
+- `GET /static/<file>` serves one file name from `foo_ai/gui/static` in the
+  source tree. There is no path traversal.
 - `GET /api/browse` lists the folders of one directory, because the workspace
   picker needs them. It is a read for the page, so the `Host` check guards it,
   and it changes nothing the agent may read or write: the tools stay inside the
