@@ -8,7 +8,7 @@ Foo AI should finish work on its own and stay small enough for one person to rea
 
 > I give Foo AI a goal at night, and in the morning there is a tested branch.
 
-For the final test, Foo adds a feature to itself, including tests and documentation, with no help between the goal and the morning review. A clean checkout of the [delivered commit](#7-deliver-a-tested-branch) must pass an independent check, and `foo-from-docs` must still rebuild the console program from the updated documents.
+For the final test, Foo adds a feature to itself, including tests and documentation, with no help between the goal and the morning review. A clean checkout of the [delivered commit](#7b-prove-the-delivered-commit) must pass an independent check, and `foo-from-docs` must still rebuild the console program from the updated documents.
 
 ## Where programmability belongs
 
@@ -25,9 +25,21 @@ Foo already has a Turing-complete language. It can run Python through `shell`. L
 
 Keep `/status` for the workspace, branch, provider and model. Keep `/pwd` as the existing path shortcut. Put further session details in `/status` instead of adding a command per field. Shared built-ins should run locally in both the terminal and desktop.
 
+## How a goal is built
+
+A goal does not need a finished design before work starts. One or two sentences are enough.
+
+1. Foo drafts the document change and a few acceptance checks. The user reviews and approves them.
+2. Commit the approved document and checks. Then Foo works with `--until` until those checks pass, the budget runs out, or the run is blocked. Keep a copy of the approved checks outside the workspace.
+3. If a check fails because the code does not match the document, fix the code. If it fails because the document is unclear or omits a case, Foo may clarify the document. Each clarification is its own commit with a reason. Foo may not weaken an approved check, remove a failing assertion, or change the goal.
+4. If the document asks for something impossible, or the goal itself seems wrong, stop and ask.
+5. In the morning, run the original approved checks on the final commit and read the document diff.
+
+This is how goals 2 through 8 are built. Goal 3 is the first trial.
+
 ## Research question for 2027
 
-**Can Foo acquire a new sense without adding a tool?**
+**Can Foo acquire a new sense without adding a tool?** This is a side track. Overnight work does not depend on it.
 
 Model a sense as a program that turns data from an accessible source into an observation the model can use.
 
@@ -45,19 +57,26 @@ Start with [background output](#3-read-background-commands). Then try diagnosing
 
 ## Goals
 
-Prioritize goals 1, 2 and 7 for overnight work. Use real tasks to decide when goals 3 through 6 are worth pursuing.
+Work in this order:
+
+1. Finish [goal 1](#1-measure-real-tasks) with `dragonscale-from-docs`.
+2. Build [goal 3](#3-read-background-commands) with [the method above](#how-a-goal-is-built) and `--until`. That run is also the live trial for [goal 2](#2-run-until-a-check-passes).
+3. [Goal 7a](#7a-isolate-the-overnight-run), then [7b](#7b-prove-the-delivered-commit).
+4. [Goal 8](#8-recover-automatically), because a model-server failure at night currently ends a `--until` run.
+5. Goals [4](#4-keep-notes), [5](#5-learn-skills-safely) and [6](#6-let-skills-call-skills) only if overnight runs show they are needed.
 
 ### 1. Measure real tasks
 
-[DragonScale](https://github.com/invocarem/DragonScale) is the agent benchmark. It runs Foo AI on whole tasks (build, repair, algorithm, vision, and a rebuild from these documents) and grades the result with no LLM judge. It stays in its own repository.
+[DragonScale](https://github.com/invocarem/DragonScale) is the agent benchmark. It runs Foo AI on whole tasks (build, repair, algorithm, vision, and CLI rebuilds from specifications) and grades the result with no LLM judge. It stays in its own repository.
 
 `bench/` here is only a quick check that the model picks the right tool from the current schemas. It does not grow into a second agent benchmark.
 
 - Run every implemented DragonScale scenario on the current model. Record the model, Foo revision, scenario version and hashes, budget, tokens and outcome. Keep timeouts visible and report unavailable vision trials separately.
 - When a goal below needs a task that DragonScale lacks, such as reading a server's log, add the scenario there.
-- `foo-from-docs` asks an agent to rebuild this console program from `docs/`. A failed check can mean the rebuild is wrong, or that the document is unclear. Fix the document when it is the cause. It measures the current specification, not goals 2 through 7.
+- `foo-from-docs` asks an agent to rebuild this console program from `docs/`. A failed check can mean the rebuild is wrong, or that the document is unclear. Fix the document when it is the cause. It measures the current specification, not goals 2 through 8.
+- `dragonscale-from-docs` measures the ability to implement an offline benchmark from its specification. Independent controls check the rebuilt CLI against known submissions and interrupted runs.
 
-**Done when** every implemented scenario (`flappy-build`, `fix-flappsy-bugs`, `knuth-exact-cover`, `vision-diagram`, `foo-from-docs`) has a baseline report from a run that finished within its budget.
+**Done when** every implemented scenario (`flappy-build`, `fix-flappsy-bugs`, `knuth-exact-cover`, `vision-diagram`, `foo-from-docs`, `dragonscale-from-docs`) has a baseline report from a run that finished within its budget.
 
 ### 2. Run until a check passes
 
@@ -68,7 +87,7 @@ Prioritize goals 1, 2 and 7 for overnight work. Use real tasks to decide when go
 - A tool mistake, such as an `edit_file` snippet that does not match, is retryable. A denied shell approval, a dismissed or unavailable `ask`, or a provider error blocks the run.
 - Report whether the check passed, the budget ran out, or something blocked the run. A blocked run names the missing permission or failed operation.
 
-The local check guides the next attempt. The model can edit files that the check depends on, so [goal 7](#7-deliver-a-tested-branch) verifies the committed result independently.
+The local check guides the next attempt. The model can edit files that the check depends on, so [goal 7b](#7b-prove-the-delivered-commit) verifies the committed result independently.
 
 **Done when** a task that needs several attempts finishes without user input and an impossible task stops within budget and reports failure.
 
@@ -107,9 +126,21 @@ This is an experiment. Keep it only if the task results from goal 1 improve.
 
 ### 7. Deliver a tested branch
 
+The overnight result is a branch the user can review in the morning. Isolation comes first, so an unattended run cannot change the user's checkout or the host.
+
+#### 7a. Isolate the overnight run
+
 - Start from a recorded base commit in a separate worktree on a new branch. Leave the user's checkout and uncommitted changes untouched.
-- Set permissions before the run. If the task needs additional permission, stop and report the blocker. Isolate unattended shell commands from the host before the overnight test: run them in a sandbox with the worktree mounted, or restrict them to the worktree and require approval outside it.
-- Commit the change, tests and documentation. Run an independent acceptance check from a clean checkout of that exact commit, with the acceptance tests kept outside the agent's writable workspace. Run `foo-from-docs` on that commit as the documentation check.
+- Set permissions before the run. If the task needs additional permission, stop and report the blocker.
+- Isolate unattended shell commands from the host: run them in a sandbox with the worktree mounted, or restrict them to the worktree and require approval outside it.
+
+**Done when** an unattended run works only in that worktree, and a command that would change the user's checkout or the host is refused or blocked.
+
+#### 7b. Prove the delivered commit
+
+- Commit the change, tests and documentation.
+- Run an independent acceptance check from a clean checkout of that exact commit, with the acceptance tests kept outside the agent's writable workspace.
+- Run `foo-from-docs` on that commit as the documentation check.
 - Report the branch, commit, changes, checks and their results, elapsed time and remaining problems. Only mark the branch tested if that commit passed. Leave review and merging to the user.
 
 **Done when** Foo adds a named feature to itself overnight and the reviewer can reproduce the passing result from a fresh checkout. As a control, repeat with a required file left uncommitted. Verification must fail.
@@ -145,11 +176,12 @@ This is an experiment. Keep it only if the task results from goal 1 improve.
 
 | Goal | Status |
 | --- | --- |
-| 1. Measure real tasks | In progress. Five DragonScale scenarios are implemented. `flappy-build` has a baseline (`run-foo-001`, 88.75); `fix-flappsy-bugs-001` scored 100/100. The other three are missing pilots. `foo-from-docs` covers the current specification; goals 2 through 7 still need scenarios. |
+| 1. Measure real tasks | Six scenarios implemented. `flappy-build-001` scored 98.75, `fix-flappsy-bugs-001` and `vision-001` scored 100, and `knuth-exact-cover-003` scored 96 (100 on regrade). `foo-from-docs-004` scored 97.8 and finished within budget (40/41 hidden checks; the remaining failure is the one-shot `ChatError` newline, which the specification does not state). `dragonscale-from-docs-001` is running. |
 | 2. Run until a check passes | [Implemented for the POSIX CLI](agent-loop.md#checked-one-shot-runs). Scripted tests cover repair and exhaustion. A live multi-attempt trial remains. |
 | 3. Read background commands | Not started |
 | 4. Keep notes | Not started |
 | 5. Learn skills safely | Not started |
 | 6. Let skills call skills | Not started |
-| 7. Deliver a tested branch | Not started |
+| 7a. Isolate the overnight run | Not started |
+| 7b. Prove the delivered commit | Not started |
 | 8. Recover automatically | In progress. The manual path shipped as `/resume`, which answers an unfinished turn ([Agent loop](agent-loop.md#unfinished-turns)). Retrying without a typed command is not started. |
