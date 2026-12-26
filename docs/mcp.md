@@ -23,7 +23,7 @@ If the whole `mcp` value is not a table, config fails with the launch file's pat
 
 ## Workspace file
 
-A repository turns servers on or off without editing the launch file. After the launch `foo-ai.toml` is loaded, Foo AI reads `<workspace>/.foo-ai.toml` when that file exists and merges its `[mcp]` tables over the launch tables. The workspace is `--workspace`, already resolved. The default workspace is the current directory. When `--launch` is omitted, that is also the launch directory, so a `.foo-ai.toml` beside `foo-ai.toml` still applies. A missing file changes nothing. `max_steps` in that file replaces the launch value, as [Agent loop](agent-loop.md) describes. Providers, `default_provider`, and every other key are ignored. API keys and the model stay in the launch file.
+A repository turns servers on or off without editing the launch file. After the launch `foo-ai.toml` is loaded, Foo AI reads `<workspace>/.foo-ai.toml` when that file exists and merges its `[mcp]` tables over the launch tables. The workspace is `--workspace`, already resolved. The default workspace is the current directory. The workspace overlay applies independently of the CLI launch file location. A missing file changes nothing. `max_steps` in that file replaces the launch value, as [Agent loop](agent-loop.md) describes. Providers, `default_provider`, and every other key are ignored. API keys and the model stay in the launch file.
 
 ```toml
 [mcp.whitaker]

@@ -471,7 +471,7 @@ in the settings file stands in when the flag is left off, so
 flag wins for that run. The URL must use `http` or `https` and must name a host.
 It must not carry a user or a password. The token is resolved in this order:
 `--channel-token`, then `FOO_AI_CHANNEL_TOKEN`, then `[channel] token` in the
-settings file `--config` names. Without `--config`, that file is the one in the
+settings file `--config` names. Without `--config`, the CLI reads `cli/cli.local.toml` under the
 user's configuration directory, the same file as `[cli]` and `[notify]`.
 
 ```toml

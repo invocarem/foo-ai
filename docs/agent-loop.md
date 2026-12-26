@@ -64,7 +64,7 @@ The words of a one-shot prompt are joined with single spaces, then stripped by `
 | Flag | Effect |
 | --- | --- |
 | `--workspace` | Directory tools may read and write. Defaults to the current directory, then resolved to an absolute path. |
-| `--launch PATH` | The `foo-ai.toml` to read, or a directory that contains that file. Defaults to the current directory. A missing `foo-ai.toml` there changes nothing. A named path that cannot be read prints `cannot read {path}: {reason}` on standard error and exits 1 before any server starts. A file that cannot be parsed prints its path and the parser message and exits 1 the same way. A directory with no `foo-ai.toml` names that file in the message. |
+| `--launch PATH` | The `foo-ai.toml` to read, or a directory that contains that file. Defaults to `cli/foo-ai.toml` under the [user configuration directory](package.md). A missing `foo-ai.toml` there changes nothing. A named path that cannot be read prints `cannot read {path}: {reason}` on standard error and exits 1 before any server starts. A file that cannot be parsed prints its path and the parser message and exits 1 the same way. A directory with no `foo-ai.toml` names that file in the message. |
 | `--until CHECK` | Repeat a one-shot task until the shell check succeeds. Requires a nonblank check and prompt and POSIX interval timers. |
 | `--max-seconds` | Positive integer elapsed seconds for `--until` only. Defaults to 1800. |
 | `--max-steps` | Positive integer model-round limit. Overrides `max_steps` in the config files. For zero or a negative integer, print `max_steps must be a positive integer` followed by a newline on standard error and exit 1 before starting servers, opening a session or calling the model. Print nothing on standard output. |
@@ -79,7 +79,7 @@ The words of a one-shot prompt are joined with single spaces, then stripped by `
 | `--channel URL` | Take the next interactive command from this service. The `[channel]` `url` in the settings file stands in when the flag is left off. A one-shot run ignores it. See [Channel](channel.md). |
 | `--channel-token TOKEN` | The bearer token for `--channel`. Otherwise `FOO_AI_CHANNEL_TOKEN`, then `[channel] token` in the settings file. |
 | `--read-timeout SECONDS` | Give up on a round that sends nothing for this long. Defaults to 300; `0` waits forever. |
-| `--config PATH` | The settings file the `[cli]` options, the `[notify]` switch and topic, and the `[channel]` url and token are read from. Defaults to the user's configuration directory. It does not change where providers come from. |
+| `--config PATH` | The settings file the `[cli]` options, the `[notify]` switch and topic, and the `[channel]` url and token are read from. Defaults to `cli/cli.local.toml` under the user configuration directory. It does not change where providers come from. |
 | `--provider` | Named provider to use. See [Provider](provider.md). |
 | `--version` | Print `Foo AI 0.1.0` and exit 0. |
 
@@ -155,7 +155,7 @@ Ctrl-C during an interactive request prints a newline and `Interrupted.` on stan
 
 ## Turn options in the settings file
 
-A launch reads `[cli]` from the settings file `--config` names, or from the user's configuration directory, before the first request. Each option the command line does not name comes from that table, so a saved option is on for every run:
+A launch reads `[cli]` from the settings file `--config` names, or from the default `cli/cli.local.toml`, before the first request. Each option the command line does not name comes from that table, so a saved option is on for every run:
 
 ```toml
 [cli]

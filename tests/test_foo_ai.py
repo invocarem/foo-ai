@@ -256,13 +256,13 @@ class PackageTests(unittest.TestCase):
             result.stderr, "read_timeout must be zero or a positive number of seconds\n"
         )
 
-    def test_launch_defaults_to_foo_ai_toml_in_the_current_directory(self):
+    def test_explicit_launch_dot_reads_foo_ai_toml_in_the_current_directory(self):
         with tempfile.TemporaryDirectory() as directory:
             (Path(directory) / "foo-ai.toml").write_text(
                 '[providers.home]\nmodel = "from-here"\n',
                 encoding="utf-8",
             )
-            result = run_cli([], Path(directory), stdin="/exit\n")
+            result = run_cli(["--launch", "."], Path(directory), stdin="/exit\n")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Foo AI · home · from-here\n", result.stdout)
 
@@ -345,20 +345,38 @@ class PackageTests(unittest.TestCase):
         self.assertTrue(result.stderr.startswith(f"{broken}: "))
         self.assertNotIn("Foo AI", result.stdout)
 
-    def test_a_blank_launch_flag_reads_the_default_file(self):
-        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as empty:
-            (Path(directory) / "foo-ai.toml").write_text(
-                '[providers.home]\nmodel = "from-here"\n',
-                encoding="utf-8",
-            )
-            blank = run_cli(["--launch", ""], Path(directory), stdin="/exit\n")
-            spaces = run_cli(["--launch", "   "], Path(directory), stdin="/exit\n")
-            absent = run_cli(["--launch", ""], Path(empty), stdin="/exit\n")
-        for result in (blank, spaces):
+    def test_cli_defaults_are_separate_from_workspace_and_desktop(self):
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as cwd:
+            root, workspace = Path(directory), Path(cwd)
+            env = {"FOO_AI_CONFIG_DIR": directory}
+            (workspace / "foo-ai.toml").write_text("invalid toml", encoding="utf-8")
+            (root / "foo-ai.toml").write_text("invalid toml", encoding="utf-8")
+            cli = root / "cli"
+            absent = run_cli([], workspace, stdin="/exit\n", env=env)
+            self.assertEqual(absent.returncode, 0, absent.stderr)
+            self.assertIn("Foo AI · home · DeepSeek-V4.1-Flash-1017", absent.stdout)
+            self.assertEqual(absent.stderr, "")
+            self.assertFalse(cli.exists())
+
+            cli.mkdir()
+            launch = cli / "foo-ai.toml"
+            settings = cli / "cli.local.toml"
+            launch.write_text('[providers.home]\nmodel = "personal"\n', encoding="utf-8")
+            settings.write_text("[notify]\nenabled = true\n", encoding="utf-8")
+            before = (launch.read_bytes(), settings.read_bytes())
+            for args in ([], ["--launch", ""], ["--launch", "   "]):
+                result = run_cli(args, workspace, stdin="/exit\n", env=env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("Foo AI · home · personal", result.stdout)
+                self.assertIn("notification has no topic", result.stderr)
+            override = workspace / "custom.toml"
+            override.write_text('[providers.home]\nmodel = "custom"\n', encoding="utf-8")
+            result = run_cli(["--launch", "custom.toml", "--config", "custom.toml"],
+                             workspace, stdin="/exit\n", env=env)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn("Foo AI · home · from-here\n", result.stdout)
-        self.assertEqual(absent.returncode, 0, absent.stderr)
-        self.assertIn("Foo AI · home · DeepSeek-V4.1-Flash-1017\n", absent.stdout)
+            self.assertIn("Foo AI · home · custom", result.stdout)
+            self.assertEqual(result.stderr, "")
+            self.assertEqual(before, (launch.read_bytes(), settings.read_bytes()))
 
     def test_the_launch_flag_drops_a_blank_value(self):
         from foo_ai.cli import _launch_flag
@@ -4504,7 +4522,8 @@ class CliNotifyTests(unittest.TestCase):
         from foo_ai.cli import make_notifier
 
         with tempfile.TemporaryDirectory() as directory:
-            (Path(directory) / "foo-ai.toml").write_text(
+            (Path(directory) / "cli").mkdir()
+            (Path(directory) / "cli" / "cli.local.toml").write_text(
                 '[notify]\nenabled = true\ntopic = "foo-quiet-otter-lantern"\n',
                 encoding="utf-8",
                 newline="\n",
@@ -4529,7 +4548,8 @@ class CliNotifyTests(unittest.TestCase):
 
         stderr = io.StringIO()
         with tempfile.TemporaryDirectory() as directory:
-            (Path(directory) / "foo-ai.toml").write_text(
+            (Path(directory) / "cli").mkdir()
+            (Path(directory) / "cli" / "cli.local.toml").write_text(
                 "[notify]\nenabled = true\n", encoding="utf-8", newline="\n"
             )
             with mock.patch.dict(os.environ, {"FOO_AI_CONFIG_DIR": directory}), mock.patch(
@@ -4543,12 +4563,13 @@ class CliNotifyTests(unittest.TestCase):
 
         stderr = io.StringIO()
         with tempfile.TemporaryDirectory() as directory:
-            (Path(directory) / "foo-ai.toml").write_text("this is not toml {\n", encoding="utf-8")
+            (Path(directory) / "cli").mkdir()
+            (Path(directory) / "cli" / "cli.local.toml").write_text("this is not toml {\n", encoding="utf-8")
             with mock.patch.dict(os.environ, {"FOO_AI_CONFIG_DIR": directory}), mock.patch(
                 "sys.stderr", stderr
             ):
                 self.assertIsNone(make_notifier(True))
-        self.assertIn("foo-ai.toml", stderr.getvalue())
+        self.assertIn("cli.local.toml", stderr.getvalue())
 
     def test_confirmer_notifies_only_when_it_waits(self):
         recorder = self.Recorder()

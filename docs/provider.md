@@ -26,7 +26,7 @@ The request URL is `base_url` with one trailing slash removed, then `/chat/compl
 ## Where settings come from
 
 1. The built-in catalog above.
-2. `foo-ai.toml` in the launch directory, when that file exists. `--launch PATH` names the file, or a directory that contains `foo-ai.toml`. Without the flag, the launch directory is the current directory, and a missing file changes nothing. A `--launch` path that cannot be read stops the process before a request: print `cannot read {path}: {reason}` on standard error and exit 1. A directory with no `foo-ai.toml` uses that file's path in the message. The launch directory can differ from `--workspace`. Parse the file with `tomllib` from the standard library. A parse error, a `providers`, `provider`, or `mcp` value that is not a table, a `[providers.{name}]` value that is not a table, and a `max_steps` value that is not a positive integer fail with the file's path, a colon, and the message. `<workspace>/.foo-ai.toml` can enable or disable MCP servers after this file is read. It does not change the provider. See [MCP](mcp.md).
+2. `foo-ai.toml` in the launch directory, when that file exists. `--launch PATH` names the file, or a directory that contains `foo-ai.toml`. Without the flag, the CLI uses the `cli` subdirectory of the [user configuration directory](package.md), and a missing file changes nothing. A `--launch` path that cannot be read stops the process before a request: print `cannot read {path}: {reason}` on standard error and exit 1. A directory with no `foo-ai.toml` uses that file's path in the message. The launch directory can differ from `--workspace`. Parse the file with `tomllib` from the standard library. A parse error, a `providers`, `provider`, or `mcp` value that is not a table, a `[providers.{name}]` value that is not a table, and a `max_steps` value that is not a positive integer fail with the file's path, a colon, and the message. `<workspace>/.foo-ai.toml` can enable or disable MCP servers after this file is read. It does not change the provider. See [MCP](mcp.md).
 3. The selected provider, chosen by the first non-blank value among `--provider`, `FOO_AI_PROVIDER`, and `default_provider`. If none of those is set, the name is `home`.
 4. `FOO_AI_BASE_URL` and `FOO_AI_MODEL`, when non-blank, replace the selected provider's fields. If `FOO_AI_API_KEY` is set at all, including as an empty string, it replaces the key. An empty key clears it. These variables do not change `extra_body`.
 
@@ -43,7 +43,7 @@ owns. `--config PATH` names it; otherwise it is
 elsewhere, with `FOO_AI_CONFIG_DIR` naming that directory instead. The provider
 loader takes `default_provider` and `[providers.*]` from it, so a workspace
 `.foo-ai.toml` still cannot change a provider; a `[page]` table there holds the
-page's turn options and a `[cli]` table holds the console program's, while MCP
+page's turn options and a `[cli]` table applies only if the console explicitly reads this file with `--config`, while MCP
 servers and the step budget in it are ignored. Its
 `workspace` key is the folder the page opened last, which a launch without
 `--workspace` opens.

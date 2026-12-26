@@ -1,4 +1,4 @@
-# Local settings, named with `--config cli.local.toml`. Copy this file to
+# CLI default: ~/.config/foo-ai/cli/cli.local.toml. For --config, copy this file to
 # cli.local.toml, a name that *.local.toml keeps out of git, and fill in the
 # url and the token there.
 #

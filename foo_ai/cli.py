@@ -168,7 +168,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="PATH",
         help="foo-ai.toml to read, or a directory that contains it "
-        "(default: foo-ai.toml in the current directory)",
+        "(default: cli/foo-ai.toml under the user config directory)",
     )
     parser.add_argument(
         "--config",
@@ -176,7 +176,7 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="PATH",
         help="settings file the [cli] options, the [notify] switch and topic, "
         "and the [channel] url and token are read from "
-        "(default: the user's config directory)",
+        "(default: cli/cli.local.toml under the user config directory)",
     )
     parser.add_argument("--provider", default=None)
     parser.add_argument("--version", action="store_true")
@@ -230,14 +230,16 @@ def main(argv: list[str] | None = None) -> int:
         lock.release()
 
 
-def _launch_flag(value: str | None) -> Path | None:
-    """The path ``--launch`` names, or None for the file in the current directory.
+def _cli_dir() -> Path:
+    return user_config_path().parent / "cli"
 
-    A blank flag is no flag, as a blank ``--workspace`` and ``--config`` name
-    nothing, so ``--launch ""`` leaves ``foo-ai.toml`` in the current directory
-    to ``load_config``. A directory is handed on as it is, and ``load_config``
-    reads the ``foo-ai.toml`` inside it.
-    """
+
+def _settings_path(config: str | None) -> Path:
+    return Path(config).expanduser() if config else _cli_dir() / "cli.local.toml"
+
+
+def _launch_flag(value: str | None) -> Path | None:
+    """A blank flag leaves the optional launch file in the CLI directory."""
     if value is None or not value.strip():
         return None
     return Path(value)
@@ -247,7 +249,10 @@ def _run(args, workspace: Path) -> int:
     """The launch itself, in the workspace this process holds the lock for."""
     try:
         config = load_config(
-            args.provider, workspace=workspace, launch_file=_launch_flag(args.launch)
+            args.provider,
+            directory=_cli_dir(),
+            workspace=workspace,
+            launch_file=_launch_flag(args.launch),
         )
     except ConfigError as exc:
         sys.stderr.write(f"{exc}\n")
@@ -255,7 +260,7 @@ def _run(args, workspace: Path) -> int:
     # One read of the settings file covers the tables, so a file that cannot
     # be parsed is reported once and the launch still runs on its flags. A flag
     # named on the command line wins over the stored value either way.
-    settings_path = Path(args.config).expanduser() if args.config else user_config_path()
+    settings_path = _settings_path(args.config)
     try:
         notify_settings = load_notify_settings(settings_path)
         stored = load_cli_settings(settings_path)
@@ -353,11 +358,9 @@ def make_notifier(
     """The phone sender for this run, or ``None`` when it stays quiet.
 
     ``enabled`` is the switch in force: ``--notify`` or ``--no-notify`` when
-    one was named, and ``[notify] enabled`` otherwise. The topic is the one the
-    page stores, so a phone is subscribed once for both programs. ``--config``
-    names that settings file, the same way the page's flag does; without it the
-    user's configuration directory is read. A file that cannot be read, or one
-    with no valid topic, leaves the run without notifications and prints one
+    one was named, and ``[notify] enabled`` otherwise. The topic comes from
+    the CLI settings file unless --config names another file. An unreadable file
+    or one with no valid topic leaves the run without notifications and prints one
     line: a notification problem never fails the request.
 
     ``settings`` is the ``[notify]`` table a launch already read, so the file is
@@ -366,7 +369,7 @@ def make_notifier(
     if not enabled:
         return None
     if settings is None:
-        path = user_config_path() if config is None else Path(config).expanduser()
+        path = _settings_path(config)
         try:
             settings = load_notify_settings(path)
         except ConfigError as exc:

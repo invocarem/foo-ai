@@ -3,8 +3,8 @@
 The desktop page and the console program can tell a phone that a request needs
 someone. The message goes to [ntfy.sh](https://ntfy.sh), which delivers it to
 the ntfy app subscribed to the same topic. There is no account, no phone
-number, and no app of this project's. Both read the topic from the same
-settings file, so the phone is subscribed once.
+number, and no app of this project's. Set the same topic in both settings files
+to share one subscription.
 
 The computer being muted is the reason this exists. The page sends while its
 setting is on, including when its window is in front, and focus does not gate
@@ -38,7 +38,7 @@ is not written into the transcript, a tool result, or the activity pane.
 
 ## The settings file
 
-`[notify]` lives in the page's settings file, beside `[page]` and `[cli]`.
+Each program reads `[notify]` from its own settings file by default.
 
 ```toml
 [notify]
@@ -106,7 +106,7 @@ enabled` otherwise. So a stored `enabled = true` sends on every console launch
 that does not name `--no-notify`, and a file with no `[notify]` table or
 `enabled = false` sends nothing unless `--notify` is passed. The topic is the
 stored one, and `--config PATH` names the settings file it is read from, as the
-page's flag does; without it the user's configuration directory is read. The
+page's flag does. The CLI defaults to `cli/cli.local.toml` under the user's configuration directory. The
 four moments are the ones in the table above, with the prompt or the slash
 command as the `ready` body.
 
