@@ -25,14 +25,13 @@ Source = "https://github.com/invocarem/foo-ai"
 
 [project.scripts]
 foo-ai = "foo_ai.cli:main"
-foo-ai-desktop = "foo_ai.gui:main"
-foo-ai-channel = "foo_ai.channel:main"
 
 [tool.setuptools.dynamic]
 version = {attr = "foo_ai.__version__"}
 
-[tool.setuptools.packages.find]
-include = ["foo_ai*"]
+[tool.setuptools]
+packages = ["foo_ai"]
+include-package-data = false
 
 [tool.setuptools.package-data]
-foo_ai = ["skills/*/SKILL.md", "gui/static/*"]
+foo_ai = ["skills/*/SKILL.md"]

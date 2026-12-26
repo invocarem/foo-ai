@@ -28,10 +28,11 @@ foo_ai/skills/review/SKILL.md
 foo_ai/mcp.py           # stdio MCP
 foo_ai/lock.py          # one launch per workspace
 foo_ai/notify.py        # ntfy.sh messages, and the CLI's sender
-foo_ai/channel.py       # the command queue service, and the CLI's reader
+foo_ai/channel_client.py # the CLI and desktop channel client
+foo_ai/channel/         # the separate command queue service
 foo_ai/words.py         # the words a new ntfy topic is built from
 foo_ai/usage.py         # usage parsing and the context line
-foo_ai/gui/__init__.py  # the desktop page: the console script target
+foo_ai/gui/__init__.py  # the desktop page
 foo_ai/gui/__main__.py  # python -m foo_ai.gui
 foo_ai/gui/server.py    # loopback HTTP server and the JSON API
 foo_ai/gui/hub.py       # the agent, its event log, approvals, and cancel
@@ -83,22 +84,21 @@ Source = "https://github.com/invocarem/foo-ai"
 
 [project.scripts]
 foo-ai = "foo_ai.cli:main"
-foo-ai-desktop = "foo_ai.gui:main"
-foo-ai-channel = "foo_ai.channel:main"
 
 [tool.setuptools.dynamic]
 version = {attr = "foo_ai.__version__"}
 
-[tool.setuptools.packages.find]
-include = ["foo_ai*"]
+[tool.setuptools]
+packages = ["foo_ai"]
+include-package-data = false
 
 [tool.setuptools.package-data]
-foo_ai = ["skills/*/SKILL.md", "gui/static/*"]
+foo_ai = ["skills/*/SKILL.md"]
 ```
 
-The desktop page adds the second script and the `gui/static` package data. The channel service adds the third script. All three are standard-library programs; the CLI contract above is unchanged.
+Only the top-level Python modules and built-in skill files go into the CLI wheel. The desktop page and channel service run from the source tree with `python -m foo_ai.gui` and `python -m foo_ai.channel`. The Electron app and Docker image have separate builds.
 
-A `v<version>` tag runs the release workflow in `.github/workflows/release.yml`. It checks the tag against `foo_ai.__version__`, runs the unit tests, builds the sdist and the wheel, checks the wheel installs and answers `foo-ai --version`, and attaches `foo_ai-<version>-py3-none-any.whl` and `foo_ai-<version>.tar.gz` to a GitHub Release. The `LICENSE` file at the root is the MIT license the wheel carries.
+A `v<version>` tag runs `.github/workflows/release.yml`. It checks the version, runs the unit tests, builds the CLI with `python -m build --wheel`, and installs it outside the checkout in a fresh virtual environment. The checks cover the single entry point, version, bundled skills, and absence of the desktop and channel server. The only uploaded asset is `foo_ai-<version>-py3-none-any.whl`, which includes the MIT license.
 
 `.gitignore`:
 

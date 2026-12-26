@@ -44,11 +44,10 @@ each time `cloudflared` starts. The token does not.
 ## The service
 
 ```sh
-python -m foo_ai.channel
-foo-ai-channel --host 127.0.0.1 --port 8765 --file PATH --token TOKEN
+python -m foo_ai.channel --host 127.0.0.1 --port 8765 --file PATH --token TOKEN
 ```
 
-`foo-ai-channel` is the same command after install. The process listens until
+Run this from a source checkout or use the Docker image. The process listens until
 Ctrl-C, which exits 0. It does not take the workspace lock, and it can run
 beside a console session.
 

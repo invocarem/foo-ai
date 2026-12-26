@@ -17,20 +17,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from foo_ai.channel import (
-    MAX_TEXT,
-    Asks,
-    ChannelClient,
-    ChannelError,
-    ChannelServer,
-    Clients,
-    CommandQueue,
-    TranscriptSink,
-    channel_id,
-    main,
-    make_channel,
-    open_server,
-)
+from foo_ai.channel import MAX_TEXT, Asks, ChannelServer, Clients, CommandQueue, main, open_server
+from foo_ai.channel_client import ChannelClient, ChannelError, TranscriptSink, channel_id, make_channel
 from foo_ai.cli import _interactive, build_parser, make_asker
 from foo_ai.config import load_channel_settings, save_channel_settings
 

@@ -18,8 +18,7 @@ foo-ai-desktop: http://127.0.0.1:8765/
 ```
 
 and opens that address in a browser. `--no-browser` skips the browser, which is
-what the desktop shell uses. After `pip install -e .`, `foo-ai-desktop` is the
-same command.
+what the desktop shell uses. Run this module from a source checkout. The CLI wheel excludes the desktop page.
 
 A second launch does not start another server. The settings directory holds
 one lock for the life of the process, and the operating system releases it

@@ -29,7 +29,7 @@ from urllib.parse import urlsplit
 
 from foo_ai import terminal
 from foo_ai.agent import Agent
-from foo_ai.channel import (
+from foo_ai.channel_client import (
     ChannelClient,
     ChannelError,
     TranscriptSink,

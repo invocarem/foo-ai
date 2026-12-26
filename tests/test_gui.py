@@ -23,7 +23,8 @@ from pathlib import Path
 from unittest import mock
 
 from foo_ai import __version__
-from foo_ai.channel import ChannelClient, ChannelError, ChannelServer, Clients, CommandQueue
+from foo_ai.channel import ChannelServer, Clients, CommandQueue
+from foo_ai.channel_client import ChannelClient, ChannelError
 from foo_ai.client import ChatError, Client, Completion
 from foo_ai.config import (
     ConfigError,
@@ -499,10 +500,15 @@ class GuiServerTests(unittest.TestCase):
         self.assertEqual(request(self.base, "/static/missing.css")[0], 404)
         self.assertEqual(request(self.base, "/api/nothing")[0], 404)
 
-    def test_the_static_files_are_in_the_package(self):
+    def test_static_files_ship_with_the_desktop_app_only(self):
         for name in ("index.html", "styles.css", "app.js", "favicon.svg"):
             self.assertTrue((STATIC / name).is_file(), name)
-        self.assertIn("gui/static/*", (ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+        desktop = json.loads((ROOT / "desktop/package.json").read_text(encoding="utf-8"))
+        resources = desktop["build"]["extraResources"]
+        self.assertTrue(any(item["from"] == "../foo_ai" for item in resources))
+        package = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+        self.assertEqual(package["project"]["scripts"], {"foo-ai": "foo_ai.cli:main"})
+        self.assertNotIn("gui/static/*", package["tool"]["setuptools"]["package-data"]["foo_ai"])
 
     # --------------------------------------------------------------- state
 

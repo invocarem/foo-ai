@@ -47,13 +47,14 @@ foo-ai
 
 `requirements.txt` has no third-party packages. It installs this directory with `-e .`, which is the same as `pip install -e .`.
 
-A tagged release attaches the wheel and the sdist to [GitHub releases](https://github.com/invocarem/foo-ai/releases), so no checkout is needed:
+For a CLI-only install, download the `.whl` file from [GitHub Releases](https://github.com/invocarem/foo-ai/releases) and pass its path to `pipx`. Replace the version in this example with the one you downloaded.
 
 ```sh
-pipx install https://github.com/invocarem/foo-ai/releases/download/v0.1.0/foo_ai-0.1.0-py3-none-any.whl
+pipx install ./foo_ai-0.1.0-py3-none-any.whl
+foo-ai --version
 ```
 
-That installs `foo-ai`, `foo-ai-desktop`, and `foo-ai-channel`; `pip install` the same file works too.
+You can also use `python -m pip install ./foo_ai-0.1.0-py3-none-any.whl` in a virtual environment. The wheel installs only `foo-ai`, including the built-in skills and the client for `--channel`. The [desktop app](#desktop-app) and [channel service](#channel) run separately.
 
 Inside the session, `/reset` archives the conversation and starts a new one. `/resume` answers the turn the transcript ends on when the model did not, after a server error, a stop, or Ctrl-C, without sending the message again. `/exit` quits. `/jobs` lists background commands and `/stop` stops them. `/explore how does config load` runs the built-in explore skill. `/review` runs the built-in review skill, and `/review focus on auth` passes that remainder as its task. The transcript is stored in `.foo-ai/session.jsonl` under the workspace and reloaded on the next launch. `--show-thinking` prints the model's reasoning. `--verbose` prints full tool output. `--yes` runs shell commands without asking, including a background start. Those three are saved defaults too: `[cli] thinking`, `[cli] verbose`, and `[cli] yes` in the settings file `--config` names, and `--no-show-thinking`, `--no-verbose`, and `--no-yes` turn one off for the run that names it. `--notify` posts the desktop page's ntfy.sh messages when a request finishes, fails, or waits for you; `[notify] enabled` in that settings file turns it on for every launch, and `--no-notify` turns it off for the run that names it. Set `[notify] topic` to the desktop topic to share a phone subscription. `--channel URL` takes the next interactive command from a channel service at that URL, and posts each turn so the page shows it, and puts its `ask` questions there so the phone answers them; a one-shot run ignores it. `[channel] url` in that settings file is the URL for a launch that names no `--channel`, and a named flag wins. The token is `--channel-token`, or `FOO_AI_CHANNEL_TOKEN`, or `[channel] token` in that settings file. See [Channel](#channel).
 
@@ -74,11 +75,13 @@ To migrate, copy your existing files into the CLI directory. Keep API keys and t
 
 ## Desktop app
 
+Run the desktop page from a source checkout.
+
 ```sh
 python -m foo_ai.gui
 ```
 
-That serves the same agent as a page on the loopback interface and opens it in a browser. `foo-ai-desktop` is the same command after the install above, and `--no-browser` skips the browser. It takes `--workspace`, `--provider`, `--config`, `--max-steps`, `--show-thinking`, `--verbose`, `--yes`, `--host`, `--port`, `--channel`, and `--channel-token`, so it reads providers, the workspace, and the channel as the CLI does; a launch without `--workspace` opens the folder the page opened last, and `--config` names the settings file the page writes, and defaults to the user's configuration directory.
+That serves the same agent as a page on the loopback interface and opens it in a browser. Use `--no-browser` to skip opening the browser. It takes `--workspace`, `--provider`, `--config`, `--max-steps`, `--show-thinking`, `--verbose`, `--yes`, `--host`, `--port`, `--channel`, and `--channel-token`, so it reads providers, the workspace, and the channel as the CLI does; a launch without `--workspace` opens the folder the page opened last, and `--config` names the settings file the page writes, and defaults to the user's configuration directory.
 
 The page has a workspace pane, the transcript, and an activity pane. The answer streams into the transcript, each tool call is a card whose result stays folded, reasoning is a folded `thinking` block, and a shell command opens an amber bar with `Deny` and `Run`. A background command then stays in the left pane until it exits or the user stops it. A question from the `ask` tool opens a popup with its options and a line for your own answer, and the `todo_write` list shows in the left pane with a progress bar. Reloading the page shows that list again. The provider can be switched while idle and configured in settings, where its base URL, model, and API key are saved to a settings file of the page's own, beside the turn options; the local provider also edits its `chat_template_kwargs` reasoning fields there, and a cloud provider has none; the workspace can be opened from the page, or browsed for with its `Browse…` picker. `/pwd`, `/status`, `/reset`, `/resume`, `/exit`, `/jobs`, `/stop`, and a loaded skill as `/name arguments` work as they do at the prompt. Everything is served by the standard library: the program still has no third-party packages.
 
@@ -96,7 +99,7 @@ Node is needed for the window only; `python -m foo_ai.gui` runs without it. On L
 
 ## Channel
 
-A small service can hold the next command for an interactive session and show the exchange on a phone. It does not run the agent: it holds text. The page posts a command, the console program at its `>` prompt takes it and runs it, and the turn is posted back, so the phone reads the answer. A one-shot run ignores the channel, and a command waits until the session is back at the prompt.
+Run the service in Docker or from a source checkout. A small service can hold the next command for an interactive session and show the exchange on a phone. It does not run the agent: it holds text. The page posts a command, the console program at its `>` prompt takes it and runs it, and the turn is posted back, so the phone reads the answer. A one-shot run ignores the channel, and a command waits until the session is back at the prompt.
 
 ```sh
 scripts/run-channel-container.sh        # container, 0.0.0.0:8832, ten names

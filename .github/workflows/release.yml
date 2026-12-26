@@ -26,19 +26,35 @@ jobs:
           fi
       - name: Run unit tests
         run: python -m unittest tests.test_foo_ai tests.test_gui tests.test_channel tests.test_terminal
-      - name: Build the sdist and the wheel
+      - name: Build the CLI wheel
         run: |
           python -m pip install --upgrade build
-          python -m build
+          python -m build --wheel
       - name: Check the wheel installs and the command runs
         run: |
           python -m venv /tmp/foo-ai-wheel
-          /tmp/foo-ai-wheel/bin/pip install dist/*.whl
+          /tmp/foo-ai-wheel/bin/pip install --no-index dist/*.whl
+          cd /tmp
+          /tmp/foo-ai-wheel/bin/python -I - <<'PY'
+          from importlib.metadata import distribution
+          from importlib.util import find_spec
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+          from foo_ai.skill import load_skills
+
+          dist = distribution("foo-ai")
+          assert [(ep.name, ep.value) for ep in dist.entry_points] == [("foo-ai", "foo_ai.cli:main")]
+          assert find_spec("foo_ai.gui") is None
+          assert find_spec("foo_ai.channel") is None
+          assert not any(str(f).startswith(("foo_ai/gui/", "foo_ai/channel/")) for f in dist.files)
+          with TemporaryDirectory() as workspace:
+              skills = load_skills(Path(workspace))
+              assert {"review", "explore"} <= {skill.name for skill in skills.entries}
+          PY
           test "$(/tmp/foo-ai-wheel/bin/foo-ai --version)" = "Foo AI ${GITHUB_REF_NAME#v}"
       - name: Publish the GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
-          files: |
-            dist/foo_ai-*.tar.gz
-            dist/foo_ai-*.whl
+          fail_on_unmatched_files: true
+          files: dist/foo_ai-*.whl

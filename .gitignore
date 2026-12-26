@@ -18,6 +18,8 @@ __pycache__/
 
 # Setuptools metadata (e.g. foo_ai.egg-info/).
 *.egg-info/
+/build/
+/dist/
 
 # Bench run output. The probes are committed; a report is not.
 bench/results/

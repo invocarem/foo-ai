@@ -11,7 +11,7 @@ from pathlib import Path
 from foo_ai import __version__
 from foo_ai.agent import Agent
 from foo_ai.client import ChatError, Client
-from foo_ai.channel import ChannelClient, TranscriptSink, channel_label, make_channel
+from foo_ai.channel_client import ChannelClient, TranscriptSink, channel_label, make_channel
 from foo_ai.config import (
     ConfigError,
     load_channel_settings,
