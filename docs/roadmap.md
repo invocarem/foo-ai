@@ -35,7 +35,7 @@ A goal does not need a finished design before work starts. One or two sentences 
 4. If the document asks for something impossible, or the goal itself seems wrong, stop and ask.
 5. In the morning, run the original approved checks on the final commit and read the document diff.
 
-This is how goals 2 through 8 are built. Goal 3 is the first trial.
+Use this process for the remaining goals, starting with [goal 7a](#7a-isolate-the-overnight-run).
 
 ## Research question for 2027
 
@@ -57,13 +57,12 @@ Start with [background output](#3-read-background-commands). Then try diagnosing
 
 ## Goals
 
-Work in this order:
+Goals 1–3 are complete. See [Progress](#progress) for the trial results.
 
-1. Finish [goal 1](#1-measure-real-tasks) with `dragonscale-from-docs`.
-2. Build [goal 3](#3-read-background-commands) with [the method above](#how-a-goal-is-built) and `--until`. That run is also the live trial for [goal 2](#2-run-until-a-check-passes).
-3. [Goal 7a](#7a-isolate-the-overnight-run), then [7b](#7b-prove-the-delivered-commit).
-4. [Goal 8](#8-recover-automatically), because a model-server failure at night currently ends a `--until` run.
-5. Goals [4](#4-keep-notes), [5](#5-learn-skills-safely) and [6](#6-let-skills-call-skills) only if overnight runs show they are needed.
+1. **Next up is [goal 7a](#7a-isolate-the-overnight-run).** Isolate the overnight run before allowing unattended changes.
+2. [Goal 7b](#7b-prove-the-delivered-commit) verifies the delivered commit independently.
+3. [Goal 8](#8-recover-automatically) addresses model-server failures that currently end a `--until` run.
+4. Pursue goals [4](#4-keep-notes), [5](#5-learn-skills-safely) and [6](#6-let-skills-call-skills) only if overnight runs show they are needed.
 
 ### 1. Measure real tasks
 
@@ -76,7 +75,23 @@ Work in this order:
 - `foo-from-docs` asks an agent to rebuild this console program from `docs/`. A failed check can mean the rebuild is wrong, or that the document is unclear. Fix the document when it is the cause. It measures the current specification, not goals 2 through 8.
 - `dragonscale-from-docs` measures the ability to implement an offline benchmark from its specification. Independent controls check the rebuilt CLI against known submissions and interrupted runs.
 
-**Done when** every implemented scenario (`flappy-build`, `fix-flappsy-bugs`, `knuth-exact-cover`, `vision-diagram`, `foo-from-docs`, `dragonscale-from-docs`) has a baseline report from a run that finished within its budget.
+**Done when** every implemented scenario (`flappy-build`, `fix-flappsy-bugs`, `knuth-exact-cover`, `vision-diagram`, `foo-from-docs`, `dragonscale-from-docs`, `debug-running-server`) has a baseline report from a run that finished within its budget.
+
+#### Baseline runs
+
+All runs below used `DeepSeek-V4.1-Flash-1214`. Scenario hashes, reports and dispatch records are in `~/DragoScaleRuns/<label>/`. The Foo revision is the checkout head at the run's start time.
+
+The dispatch records for `fix-flappsy-bugs-001` and `vision-001` show exit 0 but omit the time limits. Both runs count as completed baselines. Their original budgets cannot be verified from those records.
+
+| Run | Foo revision | Budget | Model time | Tokens | Outcome |
+| --- | --- | ---: | ---: | ---: | --- |
+| `flappy-build-001` | `6b3d552` | 5200s | 4227s | 19,291,200 | 98.75 PASS |
+| `fix-flappsy-bugs-001` | `e97dbdb` | not recorded | 809s | 2,179,106 | 100 PASS |
+| `knuth-exact-cover-003` | `6b3d552` | 5400s | 2511s | 6,341,159 | 96 PASS (100 on regrade) |
+| `vision-001` | `e97dbdb` | not recorded | 443s | 524,551 | 100 PASS |
+| `foo-from-docs-004` | `6c102a5` | 5800s | 3980s | 23,647,652 | 97.8 FAIL, within budget |
+| `dragonscale-from-docs-002` | `638da09` | 5800s | 2734s | 7,872,223 | 100 PASS |
+| `debug-running-server-001` | `638da09` | 3600s | 297s | 547,512 | 100 PASS |
 
 ### 2. Run until a check passes
 
@@ -176,12 +191,12 @@ The overnight result is a branch the user can review in the morning. Isolation c
 
 | Goal | Status |
 | --- | --- |
-| 1. Measure real tasks | Six scenarios implemented. `flappy-build-001` scored 98.75, `fix-flappsy-bugs-001` and `vision-001` scored 100, and `knuth-exact-cover-003` scored 96 (100 on regrade). `foo-from-docs-004` scored 97.8 and finished within budget (40/41 hidden checks; the remaining failure is the one-shot `ChatError` newline, which the specification does not state). `dragonscale-from-docs-001` is running. |
-| 2. Run until a check passes | [Implemented for the POSIX CLI](agent-loop.md#checked-one-shot-runs). Scripted tests cover repair and exhaustion. A live multi-attempt trial remains. |
-| 3. Read background commands | Implemented, live server repair trial pending |
+| 1. Measure real tasks | Complete. All seven scenarios have [baseline reports](#baseline-runs). `dragonscale-from-docs-002` replaced the timed-out `-001` run. `foo-from-docs-004` passed 40 of 41 hidden checks. The [one-shot error behavior](agent-loop.md) was clarified after that run. |
+| 2. Run until a check passes | Complete for the [POSIX CLI](agent-loop.md#checked-one-shot-runs). `live-goal2-two` passed on the second attempt. `live-goal2-impossible` stopped with `Budget exhausted (--max-steps)` and exit 1. |
+| 3. Read background commands | Complete. In `live-goal3-bg-001`, the agent started TaskHub in the background, read its log file while the server was running and stopped the job. Both `live-goal3-001` and `live-goal3-bg-001` fixed all three defects and passed the hidden checks with no reported orphans. |
 | 4. Keep notes | Not started |
 | 5. Learn skills safely | Not started |
 | 6. Let skills call skills | Not started |
-| 7a. Isolate the overnight run | Not started |
+| 7a. Isolate the overnight run | Next. Draft the isolation requirements and acceptance checks for review. |
 | 7b. Prove the delivered commit | Not started |
 | 8. Recover automatically | In progress. The manual path shipped as `/resume`, which answers an unfinished turn ([Agent loop](agent-loop.md#unfinished-turns)). Retrying without a typed command is not started. |

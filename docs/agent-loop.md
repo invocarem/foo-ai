@@ -151,7 +151,7 @@ Exit codes:
 
 Ctrl-C during an interactive request prints a newline and `Interrupted.` on standard output, then returns to the prompt. It does not exit. Ctrl-C or EOF while waiting for the prompt prints a newline and exits 0. A one-shot Ctrl-C prints a newline and the exception text on standard error; `KeyboardInterrupt` has empty text, so that is only a blank line, then status 1.
 
-`ChatError` in an interactive session prints a leading newline and the error on standard error, then the prompt returns.
+`ChatError` in an interactive session prints a leading newline and the error on standard error, then the prompt returns. `ChatError` during a one-shot request prints the error on standard error with no leading newline and exits 1; it does not print the extra stdout newline.
 
 ## Turn options in the settings file
 
