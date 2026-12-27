@@ -1629,6 +1629,75 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(published, [("user", "hi"), ("assistant", "Hello.")])
 
+    def test_local_commands_answer_on_the_channel(self):
+        class FakeAgent:
+            def __init__(self):
+                self.provider = SimpleNamespace(name="local", model="m1")
+                self.toolbox = SimpleNamespace(
+                    close_jobs=lambda: None,
+                    skills={},
+                    jobs_state=lambda: [],
+                    stop_background=lambda ident: f"stopped {ident}",
+                    stop_all=lambda: [],
+                )
+
+            def reset(self) -> str:
+                return "Conversation cleared."
+
+        lines = iter(
+            [
+                "/status",
+                "/pwd",
+                "/reset",
+                "/jobs",
+                "/jobs bg-9",
+                "/stop bg-1",
+                "/stop",
+                "/exit",
+            ]
+        )
+        published: list[tuple[str, str]] = []
+
+        class FakeChannel:
+            def read(self, prompt: str) -> str:
+                return next(lines)
+
+            def publish(self, role: str, text: str) -> None:
+                published.append((role, text))
+
+        with tempfile.TemporaryDirectory() as directory, mock.patch(
+            "sys.stdout", io.StringIO()
+        ), mock.patch("foo_ai.terminal._branch", lambda workspace: "main"):
+            workspace = Path(directory)
+            code = _interactive(
+                FakeAgent(),
+                SimpleNamespace(reset=lambda: None),
+                None,
+                FakeChannel(),
+                workspace,
+            )
+        self.assertEqual(code, 0)
+        status = f"{workspace}\nlocal · m1\nBranch main"
+        self.assertEqual(
+            published,
+            [
+                ("user", "/status"),
+                ("assistant", status),
+                ("user", "/pwd"),
+                ("assistant", str(workspace)),
+                ("user", "/reset"),
+                ("assistant", "Conversation cleared."),
+                ("user", "/jobs"),
+                ("assistant", "background: (none)"),
+                ("user", "/jobs bg-9"),
+                ("assistant", "error: no background command bg-9"),
+                ("user", "/stop bg-1"),
+                ("assistant", "stopped bg-1"),
+                ("user", "/stop"),
+                ("assistant", "background: (none)"),
+            ],
+        )
+
     def test_interactive_gives_the_name_back_when_the_session_ends(self):
         class FakeAgent:
             def __init__(self):

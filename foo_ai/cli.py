@@ -673,6 +673,12 @@ def _publish(channel: ChannelClient | None, role: str, text: str) -> None:
     publish(role, text)
 
 
+def _reply(channel: ChannelClient | None, command: str, text: str) -> None:
+    """Post a local command and its reply, the way the desktop page does."""
+    _publish(channel, "user", command)
+    _publish(channel, "assistant", text)
+
+
 def _flush_output(agent: Agent, channel: ChannelClient | None) -> None:
     """Post the answer text collected during the turn."""
     take = getattr(getattr(agent, "sink", None), "take_output", None)
@@ -828,15 +834,20 @@ def _prompt_loop(
             return 0
         confirmer.reset()
         if command in {"/pwd", "/status"}:
-            print(display.path, flush=True)
+            lines = [display.path]
             if command == "/status":
-                print(f"{agent.provider.name} · {agent.provider.model}", flush=True)
+                lines.append(f"{agent.provider.name} · {agent.provider.model}")
                 branch = display.current_branch()
                 if branch:
-                    print(f"Branch {branch}", flush=True)
+                    lines.append(f"Branch {branch}")
+            text = "\n".join(lines)
+            print(text, flush=True)
+            _reply(channel, command, text)
             continue
         if command == "/reset":
-            print(agent.reset(), flush=True)
+            note = agent.reset()
+            print(note, flush=True)
+            _reply(channel, "/reset", note)
             continue
         if command == "/resume":
             if not agent.pending():
@@ -849,19 +860,22 @@ def _prompt_loop(
             continue
         if command == "/jobs" or command.startswith("/jobs "):
             ident = command[len("/jobs"):].strip()
-            print(format_jobs(agent.toolbox.jobs_state(), ident or None), flush=True)
+            output = format_jobs(agent.toolbox.jobs_state(), ident or None)
+            print(output, flush=True)
+            _reply(channel, f"/jobs {ident}".strip(), output)
             continue
         if command == "/stop" or command.startswith("/stop "):
             ident = command[len("/stop"):].strip()
             if ident:
-                print(agent.toolbox.stop_background(ident), flush=True)
+                output = agent.toolbox.stop_background(ident)
             else:
                 results = agent.toolbox.stop_all()
                 if not results:
-                    print("background: (none)", flush=True)
+                    output = "background: (none)"
                 else:
-                    for job_id, status in results:
-                        print(f"{status} {job_id}", flush=True)
+                    output = "\n".join(f"{state} {job_id}" for job_id, state in results)
+            print(output, flush=True)
+            _reply(channel, f"/stop {ident}".strip(), output)
             continue
         matched = match_slash(command, agent.toolbox.skills)
         if matched is not None:

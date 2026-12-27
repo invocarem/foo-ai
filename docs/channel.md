@@ -216,10 +216,12 @@ The console program posts a `user` line when a prompt is about to run, an
 `assistant` line with the answer text once the turn finishes, and an `error`
 line when the turn fails, each with the name it holds. A program without a name
 posts no `name`, and the page shows those entries under `client (no name)`.
-Tool traces and reasoning stay on the console. A local command such as `/jobs`,
-`/reset`, `/pwd`, `/status`, or `/exit` is not posted. `/resume` runs a turn the
-way a skill does, so its line and the answer are both posted. A post that fails
-prints the same `channel failed:` line as a poll and does not fail the turn.
+Tool traces and reasoning stay on the console. A local command posts its line
+and reply too, as on the desktop page, so `/pwd`, `/status`, `/reset`, `/jobs`,
+and `/stop` answer on the phone. `/exit` is not posted: the session ends and
+gives the name back. `/resume` runs a turn the way a skill does, so its line and
+the answer are both posted. A post that fails prints the same `channel failed:`
+line as a poll and does not fail the turn.
 
 ## The HTTP API
 
