@@ -54,11 +54,11 @@ def snapshot(source, run):
     return fingerprint
 
 
-def isolated(binary, mounts, args, log, output=subprocess.PIPE, timeout=None):
+def isolated(binary, mounts, args, log, output=subprocess.PIPE, timeout=None, cwd="/work"):
     command = isolation(binary)
     for flag, source, destination in mounts:
         command.extend([flag, str(source), destination])
-    command.extend(["--remount-ro", "/", "--chdir", "/work", *args])
+    command.extend(["--remount-ro", "/", "--chdir", cwd, *args])
     proc = subprocess.run(command, env=dict(PATH=os.defpath, HOME="/tmp", LANG="C.UTF-8",
                                           GIT_NO_REPLACE_OBJECTS="1", GIT_OPTIONAL_LOCKS="0"),
                           stdin=subprocess.DEVNULL, stdout=output, stderr=log, timeout=timeout)

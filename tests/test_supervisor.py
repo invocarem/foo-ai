@@ -42,8 +42,20 @@ class SupervisorTests(unittest.TestCase):
     def git(self, *args):
         return supervisor.git(self.repo, *args)
 
+    def bwrap(self):
+        binary = shutil.which("bwrap", path=os.defpath)
+        if not binary:
+            self.skipTest("requires Bubblewrap")
+        probe = subprocess.run([binary, "--unshare-all", "--unshare-user", "--disable-userns",
+                                "--ro-bind", "/usr", "/usr", "--ro-bind", "/lib", "/lib",
+                                "--ro-bind", "/lib64", "/lib64", "/usr/bin/true"], capture_output=True)
+        if probe.returncode:
+            self.skipTest(probe.stderr.decode())
+        return binary
+
     def test_private_git_and_pinned_base(self):
-        run, record = supervisor.prepare(self.repo, self.runs)
+        binary = self.bwrap()
+        run, record = supervisor.prepare(self.repo, self.runs, binary)
         workspace = run / "workspace"
         self.assertEqual(self.base, record["base"])
         self.assertEqual(supervisor.git(workspace, "branch", "--show-current"), record["branch"])
@@ -52,7 +64,30 @@ class SupervisorTests(unittest.TestCase):
         self.assertEqual(supervisor.git(workspace, "remote"), "")
         self.assertEqual(self.git("branch", "--format=%(refname:short)"), "main")
         with self.assertRaisesRegex(ValueError, "outside"):
-            supervisor.prepare(self.repo, self.repo / "runs")
+            supervisor.prepare(self.repo, self.repo / "runs", binary)
+
+    def test_source_config_cannot_execute_on_host(self):
+        binary = self.bwrap()
+        sentinel = self.root / "host-sentinel"
+        hook = self.root / "pack-hook"
+        hook.write_text(f"#!/bin/sh\necho pwned > {sentinel}\n")
+        hook.chmod(0o755)
+        # A host fetch would start upload-pack with this source config.
+        self.git("config", "uploadpack.packObjectsHook", str(hook))
+        calls = []
+        host_git = supervisor.git
+
+        def record(directory, *args):
+            calls.append((Path(directory), args))
+            return host_git(directory, *args)
+
+        with patch.object(supervisor, "git", side_effect=record):
+            run, metadata = supervisor.prepare(self.repo, self.runs, binary)
+        self.assertFalse(sentinel.exists())
+        self.assertEqual(metadata["base"], self.base)
+        self.assertNotIn(metadata["source"],
+                         [arg for _, args in calls if "fetch" in args for arg in args])
+        self.assertEqual(supervisor.git(run / "workspace", "show", "HEAD:file"), "committed")
 
     def test_no_unsandboxed_fallback(self):
         with patch("shutil.which", return_value=None), patch.object(supervisor, "supervise") as start:
@@ -61,13 +96,7 @@ class SupervisorTests(unittest.TestCase):
         self.assertFalse(self.runs.exists())
 
     def isolated(self, check, replies, expected=0):
-        if not shutil.which("bwrap"):
-            self.skipTest("requires Bubblewrap")
-        probe = subprocess.run(["bwrap", "--unshare-all", "--unshare-user", "--disable-userns",
-                                "--ro-bind", "/usr", "/usr", "--ro-bind", "/lib", "/lib",
-                                "--ro-bind", "/lib64", "/lib64", "/usr/bin/true"], capture_output=True)
-        if probe.returncode:
-            self.skipTest(probe.stderr.decode())
+        self.bwrap()
         with patch.dict(os.environ, FOO_AI_API_KEY="super-secret"), patch.object(
             supervisor.Client, "complete", side_effect=replies
         ) as complete:
@@ -260,6 +289,7 @@ END
         self.assertEqual(verify.main([str(run)]), 1)
 
     def test_invalid_acceptance_snapshot_stops_before_dispatch(self):
+        self.bwrap()
         checks = self.acceptance("true")
         (checks / "linked").symlink_to(self.task)
         with patch.object(supervisor, "supervise") as start:

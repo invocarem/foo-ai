@@ -18,7 +18,7 @@ import zipfile
 from foo_ai.cli import DEFAULT_MAX_SECONDS, _cli_dir
 from foo_ai.client import ChatError, Client
 from foo_ai.config import ConfigError, load_config
-from foo_ai.supervisor.verify import export, isolation, snapshot, verify
+from foo_ai.supervisor.verify import export, isolated, isolation, snapshot, verify
 
 
 def git(directory, *args):
@@ -33,22 +33,53 @@ def git(directory, *args):
     return result.stdout.strip()
 
 
-def prepare(repo, runs):
+def source_mounts(root):
+    """Read-only binds that let the sandbox read the source repository."""
+    # A linked worktree or submodule can keep its Git directory outside the
+    # working tree. Bind those paths unchanged so Git resolves them as usual.
+    mounts = [("--ro-bind", root, str(root))]
+    paths = []
+    for name in ("--git-dir", "--git-common-dir"):
+        path = Path(git(root, "rev-parse", name))
+        if not path.is_absolute():
+            path = root / path
+        paths.append(path.resolve())
+    for path in sorted(paths, key=lambda item: len(item.parts)):
+        if path.is_relative_to(root):
+            continue
+        if any(path.is_relative_to(Path(source)) for _, source, _ in mounts):
+            continue
+        mounts.append(("--ro-bind", path, str(path)))
+    return mounts
+
+
+def prepare(repo, runs, binary):
     root = Path(git(repo, "rev-parse", "--show-toplevel")).resolve()
     if runs.is_relative_to(root):
         raise ValueError("runs directory must be outside the source checkout")
     base = git(root, "rev-parse", "--verify", "HEAD^{commit}")
+    object_format = git(root, "rev-parse", "--show-object-format")
     runs.mkdir(parents=True, exist_ok=True)
     run = Path(tempfile.mkdtemp(prefix="run-", dir=runs))
     branch = "foo/" + run.name
     print(f"Run: {run}\nBase: {base}\nBranch: {branch}", flush=True)
     workspace = run / "workspace"
     workspace.mkdir()
-    # A linked worktree would need write access to the source repository's
-    # common Git directory. Fetch objects without hard links or shared refs.
-    git(workspace, "init", "--quiet", "--template=", "--initial-branch", branch,
-        "--object-format=" + git(root, "rev-parse", "--show-object-format"))
-    git(workspace, "fetch", "--no-tags", "--no-write-fetch-head", str(root), base)
+    with tempfile.TemporaryDirectory(dir=run) as staging, (run / "prepare.log").open("wb") as log:
+        bundle = Path(staging) / "base.bundle"
+        with bundle.open("xb") as output:
+            # Fetching from the source would run upload-pack with the source
+            # repository's own config. Export the base inside a read-only
+            # sandbox and import only the bundle on the host.
+            isolated(binary, source_mounts(root),
+                     ["git", "-C", str(root), "bundle", "create", "-", "HEAD"],
+                     log, output, cwd="/")
+        # A linked worktree would need write access to the source repository's
+        # common Git directory. Fetch objects without hard links or shared refs.
+        git(workspace, "init", "--quiet", "--template=", "--initial-branch", branch,
+            "--object-format=" + object_format)
+        git(workspace, "-c", "fetch.fsckObjects=true", "fetch", "--no-tags",
+            "--no-write-fetch-head", str(bundle), base)
     git(workspace, "update-ref", "HEAD", base)
     return run, {"source": str(root), "base": base, "branch": branch}
 
@@ -164,7 +195,7 @@ def main(argv=None):
         job = dict(prompt=prompt, shell=not args.no_shell, check=args.until, steps=steps, seconds=args.max_seconds,
                    model=provider.model, vision=provider.vision, context_window=provider.context_window)
         started = time.monotonic()
-        run, metadata = prepare(args.repo.expanduser().resolve(), args.runs.expanduser().resolve())
+        run, metadata = prepare(args.repo.expanduser().resolve(), args.runs.expanduser().resolve(), binary)
         record = run / "run.json"
         metadata.update(job, provider=provider.name, status="started", tested=False,
                         local="pending", acceptance="not requested")

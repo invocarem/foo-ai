@@ -76,11 +76,14 @@ outside the source checkout.
 Each run gets its own private directory.
 
 - `workspace/` is a Git working tree with its own object database and refs.
-  Only the recorded commit and its history are fetched. The new branch exists
-  here. No remote, linked Git directory, dirty files or untracked files are
-  copied from the original checkout.
+  Only the recorded commit and its history are exported from the source in a
+  read-only sandbox and imported from a bundle, so the source repository's own
+  Git configuration never runs on the host. The new branch exists here. No
+  remote, linked Git directory, dirty files or untracked files are copied from
+  the original checkout.
 - `run.json` records the base, branch, source, task, check, permissions, model,
   budgets and status. It stays outside the worker's mounts.
+- `prepare.log` captures errors from the sandboxed source export.
 - `run.log` captures worker output and errors. Inspect it for failed checks
   and blockers. Treat logs and the workspace, including Git configuration,
   as untrusted output. Keep these files private.
