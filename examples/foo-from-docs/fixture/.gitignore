@@ -1,0 +1,5 @@
+.foo-ai/
+foo-ai.toml
+__pycache__/
+*.pyc
+.pytest_cache/

@@ -1,0 +1,30 @@
+{
+  "label": "good",
+  "scenario": "increment",
+  "seed": 42,
+  "timestamp": "2026-12-25T23:56:57.911910+00:00",
+  "versions": {
+    "spec": "1.0",
+    "prompt": "070ece61d45a",
+    "reference": "d6a59761308e"
+  },
+  "score": {
+    "components": {
+      "probes": 80,
+      "tests": 10,
+      "mutation": 10
+    },
+    "total": 100
+  },
+  "verdict": {
+    "result": "PASS",
+    "reasons": []
+  },
+  "dispatch": null,
+  "tokens": null,
+  "timing": {
+    "dispatch_seconds": null,
+    "grading_seconds": 0.21369690200663172,
+    "total_seconds": 0.2152307509968523
+  }
+}

@@ -1,0 +1,14 @@
+#!/usr/bin/env python3
+import os
+from pathlib import Path
+import sys
+import time
+
+assert Path(sys.argv[2]) == Path.cwd()
+assert Path("TASK.md").is_file()
+Path("solution.py").write_text("def solve(n): return n + 1\n")
+print("Foo AI · offline · scripted", flush=True)
+print("context 12/1M · usage total 12 4", file=sys.stderr, flush=True)
+print("[review] context 7/1M · usage total 7 2 · cache 80.00%", file=sys.stderr, flush=True)
+if os.getenv("DEMO_STALL"):
+    time.sleep(30)

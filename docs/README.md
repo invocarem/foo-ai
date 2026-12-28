@@ -26,3 +26,5 @@ Python 3.11 or newer. The running program has no third-party dependencies. Parse
 [Notification](notification.md) is an addition beside the page. When it is on, the page posts to ntfy.sh so a phone subscribed to the topic can show that a request finished, failed, or is waiting. The console program sends the same messages when `--notify` is passed or `[notify] enabled = true` is stored, and `--no-notify` turns it off for one run.
 
 [Channel](channel.md) is an addition beside the console program and the desktop page. A service on one computer holds commands a phone submits. `--channel URL` makes an interactive session take the next command from that service, in a terminal or in the desktop window, and a one-shot run ignores it. The same service holds an `ask` question and its answer, so the phone can answer a question the console program is blocked on.
+
+[Supervisor](supervisor.md) is a source-only Linux addition that runs a checked task in a private Git working tree inside Bubblewrap and can independently verify the delivered commit from a clean checkout.

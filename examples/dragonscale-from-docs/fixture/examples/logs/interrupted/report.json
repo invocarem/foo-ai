@@ -1,0 +1,40 @@
+{
+  "label": "interrupted",
+  "scenario": "increment",
+  "seed": 42,
+  "timestamp": "2026-12-25T23:56:59.089855+00:00",
+  "versions": {
+    "spec": "1.0",
+    "prompt": "070ece61d45a",
+    "reference": "d6a59761308e"
+  },
+  "score": {
+    "components": {
+      "probes": 80,
+      "tests": 0,
+      "mutation": 0
+    },
+    "total": 80
+  },
+  "verdict": {
+    "result": "FAIL",
+    "reasons": [
+      "timeout"
+    ]
+  },
+  "dispatch": {
+    "exit": -1,
+    "timed_out": true,
+    "timeout_seconds": 1
+  },
+  "tokens": {
+    "in": 19,
+    "out": 6,
+    "steps": 2
+  },
+  "timing": {
+    "dispatch_seconds": 1.0012042550079059,
+    "grading_seconds": 0.12735092699585948,
+    "total_seconds": 1.1298132749943761
+  }
+}

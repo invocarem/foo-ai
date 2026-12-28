@@ -151,6 +151,22 @@ foo-ai --until "python -m unittest" --max-steps 80 --max-seconds 900 "Fix the pa
 
 The check runs directly in the workspace after each attempt. Use a trusted command and workspace. Shell commands requested by the model still need their usual approval.
 
+For unattended work on Linux, the [supervisor](docs/supervisor.md) runs the agent and check in a Bubblewrap sandbox on a new branch in a private copy of the repository. Run it from the Foo AI source checkout.
+
+```sh
+python3 -m foo_ai.supervisor --repo ~/code/my-project --task ~/tasks/parser.md \
+    --until "python3 -m unittest discover -s tests" --max-seconds 28800 \
+    --acceptance ~/tasks/parser-check.sh
+```
+
+The optional `--acceptance` script checks the delivered commit in a fresh checkout. Only a passing commit is marked tested. Read `report.txt` in the printed run directory and repeat the check with `python3 -m foo_ai.supervisor.verify RUN_DIRECTORY`. The [from-docs exercises](examples/README.md) run entirely from this checkout. Pick one to start a model run.
+
+```sh
+python3 examples/run.py foo-from-docs
+python3 examples/run.py dragonscale-from-docs
+python3 examples/run.py supervisor-from-docs
+```
+
 A skill is a `SKILL.md` playbook. The package ships `explore` and `review`. A file at `.foo-ai/skills/<name>/SKILL.md` adds a skill, or replaces the built-in of the same name, on the next launch. See [docs/skills.md](docs/skills.md).
 
 `edit_file` replaces one exact span of raw file text and prints a diff. It fails when that span is missing or matches more than once. `write_file` creates a new file and fails if the path already exists. `shell` prints the command and waits for `y`, or `a`/`all` to approve the rest of the request, unless `--yes` is set. A foreground `shell` times out after 120 seconds and returns recent output. For long tests, builds or servers, `background: true` uses the same approval and returns a job id. The model can inspect recent output and status with `{"read":"bg-1"}` or wait up to 120 seconds for exit with `{"read":"bg-1","wait":30}`. You can inspect the same job with `/jobs bg-1`. Use `{"id":"bg-1"}` alone or `/stop bg-1` to stop or clear it. Reads and stops need no further approval. A skill shell can only run foreground commands. See [docs/tools.md](docs/tools.md). `todo_write` replaces the task list for the current request. While an item is still open, the agent keeps going, up to two reminders, unless this request already received an answer from `ask`. `ask` stops for a multiple-choice answer, and you can type your own. The same decision is not asked twice. `--yes` does not pick one. A non-interactive run tells the model to state an assumption and continue.

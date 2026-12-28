@@ -8,7 +8,7 @@ Foo AI should finish work on its own and stay small enough for one person to rea
 
 > I give Foo AI a goal at night, and in the morning there is a tested branch.
 
-For the final test, Foo adds a feature to itself, including tests and documentation, with no help between the goal and the morning review. A clean checkout of the [delivered commit](#7b-prove-the-delivered-commit) must pass an independent check, and `foo-from-docs` must still rebuild the console program from the updated documents.
+For the final test, Foo adds a feature to itself, including tests and documentation, with no help between the goal and the morning review. A clean checkout of the [delivered commit](#7b-prove-the-delivered-commit) must pass an independent check including the required tests and documentation. Use `foo-from-docs` separately to evaluate major specification changes.
 
 ## Where programmability belongs
 
@@ -35,7 +35,7 @@ A goal does not need a finished design before work starts. One or two sentences 
 4. If the document asks for something impossible, or the goal itself seems wrong, stop and ask.
 5. In the morning, run the original approved checks on the final commit and read the document diff.
 
-Use this process for the remaining goals, starting with [goal 7a](#7a-isolate-the-overnight-run).
+Use this process for the remaining goals. The [supervisor](supervisor.md) saves the approved acceptance checks for replay.
 
 ## Research question for 2027
 
@@ -57,16 +57,15 @@ Start with [background output](#3-read-background-commands). Then try diagnosing
 
 ## Goals
 
-Goals 1–3 are complete. See [Progress](#progress) for the trial results.
+Goals 1–3 and 7a are complete. See [Progress](#progress) for the trial results.
 
-1. **Next up is [goal 7a](#7a-isolate-the-overnight-run).** Isolate the overnight run before allowing unattended changes.
-2. [Goal 7b](#7b-prove-the-delivered-commit) verifies the delivered commit independently.
-3. [Goal 8](#8-recover-automatically) addresses model-server failures that currently end a `--until` run.
-4. Pursue goals [4](#4-keep-notes), [5](#5-learn-skills-safely) and [6](#6-let-skills-call-skills) only if overnight runs show they are needed.
+1. **Next up is the [goal 7b](#7b-prove-the-delivered-commit) overnight trial.** Repeat the scripted verification with a live model.
+2. [Goal 8](#8-recover-automatically) addresses model-server failures that currently end a `--until` run.
+3. Pursue goals [4](#4-keep-notes), [5](#5-learn-skills-safely) and [6](#6-let-skills-call-skills) only if overnight runs show they are needed.
 
 ### 1. Measure real tasks
 
-[DragonScale](https://github.com/invocarem/DragonScale) is the agent benchmark. It runs Foo AI on whole tasks (build, repair, algorithm, vision, and CLI rebuilds from specifications) and grades the result with no LLM judge. It stays in its own repository.
+[DragonScale](https://github.com/invocarem/DragonScale) is the agent benchmark. It runs Foo AI on whole tasks (build, repair, algorithm, vision, and CLI rebuilds from specifications) and grades the result with no LLM judge. The full benchmark stays in its own repository. The [three from-docs tasks](../examples/README.md) run directly from this checkout with the supervisor.
 
 `bench/` here is only a quick check that the model picks the right tool from the current schemas. It does not grow into a second agent benchmark.
 
@@ -74,6 +73,7 @@ Goals 1–3 are complete. See [Progress](#progress) for the trial results.
 - When a goal below needs a task that DragonScale lacks, such as reading a server's log, add the scenario there.
 - `foo-from-docs` asks an agent to rebuild this console program from `docs/`. A failed check can mean the rebuild is wrong, or that the document is unclear. Fix the document when it is the cause. It measures the current specification, not goals 2 through 8.
 - `dragonscale-from-docs` measures the ability to implement an offline benchmark from its specification. Independent controls check the rebuilt CLI against known submissions and interrupted runs.
+- `supervisor-from-docs` exercises the offline verifier on saved bundles, including a required file left uncommitted.
 
 **Done when** every implemented scenario (`flappy-build`, `fix-flappsy-bugs`, `knuth-exact-cover`, `vision-diagram`, `foo-from-docs`, `dragonscale-from-docs`, `debug-running-server`) has a baseline report from a run that finished within its budget.
 
@@ -155,7 +155,7 @@ The overnight result is a branch the user can review in the morning. Isolation c
 
 - Commit the change, tests and documentation.
 - Run an independent acceptance check from a clean checkout of that exact commit, with the acceptance tests kept outside the agent's writable workspace.
-- Run `foo-from-docs` on that commit as the documentation check.
+- Include documentation requirements in the approved checks. Use the local [foo-from-docs](../examples/README.md) task separately for major specification changes.
 - Report the branch, commit, changes, checks and their results, elapsed time and remaining problems. Only mark the branch tested if that commit passed. Leave review and merging to the user.
 
 **Done when** Foo adds a named feature to itself overnight and the reviewer can reproduce the passing result from a fresh checkout. As a control, repeat with a required file left uncommitted. Verification must fail.
@@ -197,6 +197,6 @@ The overnight result is a branch the user can review in the morning. Isolation c
 | 4. Keep notes | Not started |
 | 5. Learn skills safely | Not started |
 | 6. Let skills call skills | Not started |
-| 7a. Isolate the overnight run | Next. Draft the isolation requirements and acceptance checks for review. |
-| 7b. Prove the delivered commit | Not started |
+| 7a. Isolate the overnight run | Complete for the Linux [supervisor](supervisor.md). A scripted provider exercised real Bubblewrap isolation, retries and a commit. Writes to the source checkout and a host file were blocked. |
+| 7b. Prove the delivered commit | Implemented in the [supervisor](supervisor.md). A scripted provider added a CLI flag, tests and documentation in a temporary Foo AI repository. Clean verification and replay passed. The missing-file control failed as required. A live overnight trial remains. |
 | 8. Recover automatically | In progress. The manual path shipped as `/resume`, which answers an unfinished turn ([Agent loop](agent-loop.md#unfinished-turns)). Retrying without a typed command is not started. |
