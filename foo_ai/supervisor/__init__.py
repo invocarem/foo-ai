@@ -1,1 +1,1 @@
-"""Run a checked task in a private Linux sandbox."""
+"""Run trusted tasks in private Git working directories."""

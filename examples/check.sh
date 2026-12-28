@@ -1,1 +1,1 @@
-exec python3 -IBS /acceptance/grade.py
+exec python3 -IBS "$ACCEPTANCE/grade.py"

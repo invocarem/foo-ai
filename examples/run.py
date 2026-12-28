@@ -2,7 +2,6 @@
 
 import argparse
 import json
-import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -61,9 +60,7 @@ test -z "$(git status --porcelain)" """
 
 
 def replay(args, checks):
-    binary = shutil.which("bwrap", path=os.defpath)
-    if not binary:
-        raise ValueError("Bubblewrap is required")
+    print(verify.WARNING, file=sys.stderr)
     source = args.replay.expanduser().resolve(strict=True)
     run = Path(tempfile.mkdtemp(prefix="regrade-", dir=args.runs))
     print(f"Regrade: {run}", flush=True)
@@ -73,13 +70,12 @@ def replay(args, checks):
                   acceptance_sha256=verify.snapshot(checks, run))
     with (run / "verify.log").open("wb") as log:
         def git(*args):
-            return verify.isolated(binary, [("--ro-bind", source, "/work")],
-                                   ["git", *args], log, timeout=30)
+            return verify.execute(source, ["git", *args], log, timeout=30)
         try:
             record["branch"] = git("symbolic-ref", "--short", "HEAD")
             record["base"] = git("rev-list", "--first-parent", "--max-parents=0", "HEAD")
-            verify.export(binary, run, record, log, workspace=source, timeout=args.max_seconds)
-            verify.verify(binary, run, record, log, timeout=args.max_seconds)
+            verify.export(run, record, log, workspace=source, timeout=args.max_seconds)
+            verify.verify(run, record, log, timeout=args.max_seconds)
             record.update(status="tested", tested=True, acceptance="passed")
         except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
             record.update(status="failed", acceptance="failed", problem=str(exc))
@@ -98,7 +94,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("task", choices=TASKS)
     parser.add_argument("--runs", type=Path, default=Path.home() / "FooRuns")
-    parser.add_argument("--replay", type=Path, metavar="SAVED_SANDBOX")
+    parser.add_argument("--replay", type=Path, metavar="SAVED_WORKSPACE",
+                        help="saved submission: a standalone Git working tree")
     parser.add_argument("--launch")
     parser.add_argument("--provider")
     parser.add_argument("--max-seconds", type=int, default=7200)

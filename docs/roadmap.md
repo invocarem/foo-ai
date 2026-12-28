@@ -141,15 +141,17 @@ This is an experiment. Keep it only if the task results from goal 1 improve.
 
 ### 7. Deliver a tested branch
 
-The overnight result is a branch the user can review in the morning. Isolation comes first, so an unattended run cannot change the user's checkout or the host.
+The overnight result is a branch the user can review in the morning. Use trusted tasks until goal 7c supplies host protection.
 
-#### 7a. Isolate the overnight run
+#### 7a. Separate the working directory
 
 - Start from a recorded base commit in a separate worktree on a new branch. Leave the user's checkout and uncommitted changes untouched.
 - Set permissions before the run. If the task needs additional permission, stop and report the blocker.
-- Isolate unattended shell commands from the host: run them in a sandbox with the worktree mounted, or restrict them to the worktree and require approval outside it.
+- Start shell commands and local checks in the private working directory.
+  They retain the user's host permissions.
 
-**Done when** an unattended run works only in that worktree, and a command that would change the user's checkout or the host is refused or blocked.
+**Done when** an unattended run commits a change in a separate repository
+and leaves the original branch, tracked edits and untracked files intact.
 
 #### 7b. Prove the delivered commit
 
@@ -159,6 +161,14 @@ The overnight result is a branch the user can review in the morning. Isolation c
 - Report the branch, commit, changes, checks and their results, elapsed time and remaining problems. Only mark the branch tested if that commit passed. Leave review and merging to the user.
 
 **Done when** Foo adds a named feature to itself overnight and the reviewer can reproduce the passing result from a fresh checkout. As a control, repeat with a required file left uncommitted. Verification must fail.
+
+#### 7c. Isolate the host
+
+Enforce a boundary for unattended shell commands, local checks and verification.
+A request for additional access must stop the run or require approval.
+
+**Done when** commands that try to modify the source checkout or a host file
+outside the allowed directories are refused or blocked.
 
 ### 8. Recover automatically
 
@@ -197,6 +207,7 @@ The overnight result is a branch the user can review in the morning. Isolation c
 | 4. Keep notes | Not started |
 | 5. Learn skills safely | Not started |
 | 6. Let skills call skills | Not started |
-| 7a. Isolate the overnight run | Complete for the Linux [supervisor](supervisor.md). A scripted provider exercised real Bubblewrap isolation, retries and a commit. Writes to the source checkout and a host file were blocked. |
+| 7a. Separate the working directory | Complete for trusted tasks. The [supervisor](supervisor.md) tests cover retries, a private Git commit and preservation of the original checkout. |
 | 7b. Prove the delivered commit | Implemented in the [supervisor](supervisor.md). A scripted provider added a CLI flag, tests and documentation in a temporary Foo AI repository. Clean verification and replay passed. The missing-file control failed as required. A live overnight trial remains. |
+| 7c. Isolate the host | Deferred. The working directory does not restrict host file or network access. |
 | 8. Recover automatically | In progress. The manual path shipped as `/resume`, which answers an unfinished turn ([Agent loop](agent-loop.md#unfinished-turns)). Retrying without a typed command is not started. |

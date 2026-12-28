@@ -1,4 +1,4 @@
-"""Run the local, read-only tests against the delivered package in an offline sandbox."""
+"""Run the offline checks against a fresh copy of the delivered package."""
 
 from contextlib import ExitStack
 import inspect

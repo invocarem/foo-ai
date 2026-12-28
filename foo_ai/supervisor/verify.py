@@ -10,16 +10,16 @@ import subprocess
 import sys
 import tempfile
 
+from foo_ai.supervisor import proc
 
-def isolation(binary):
-    command = [
-        binary, "--unshare-all", "--unshare-user", "--disable-userns", "--die-with-parent",
-        "--new-session", "--cap-drop", "ALL", "--ro-bind", "/usr", "/usr",
-    ]
-    for path in ("/bin", "/lib", "/lib64", "/sbin"):
-        if Path(path).exists():
-            command.extend(["--ro-bind", path, path])
-    return command + ["--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]
+
+WARNING = "Trusted tasks only. Commands run with your account permissions and network access."
+
+
+def environment(temp):
+    return dict(PATH=os.defpath, HOME=str(temp), TMPDIR=str(temp), LANG="C.UTF-8",
+                GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null",
+                GIT_NO_REPLACE_OBJECTS="1", GIT_TERMINAL_PROMPT="0")
 
 
 def digest(directory):
@@ -54,26 +54,18 @@ def snapshot(source, run):
     return fingerprint
 
 
-def isolated(binary, mounts, args, log, output=subprocess.PIPE, timeout=None, cwd="/work"):
-    command = isolation(binary)
-    for flag, source, destination in mounts:
-        command.extend([flag, str(source), destination])
-    command.extend(["--remount-ro", "/", "--chdir", cwd, *args])
-    proc = subprocess.run(command, env=dict(PATH=os.defpath, HOME="/tmp", LANG="C.UTF-8",
-                                          GIT_NO_REPLACE_OBJECTS="1", GIT_OPTIONAL_LOCKS="0"),
-                          stdin=subprocess.DEVNULL, stdout=output, stderr=log, timeout=timeout)
-    if proc.returncode:
-        raise ValueError(f"{args[0]} exited {proc.returncode}, see {log.name}")
-    if proc.stdout is not None:
-        return proc.stdout.decode("utf-8", "replace").rstrip()
+def execute(directory, args, log, output=subprocess.PIPE, timeout=None, *, env=None):
+    result = proc.run(args, cwd=directory, env=env or environment(Path(log.name).parent),
+                      stdout=output, stderr=log, timeout=timeout)
+    if result.returncode:
+        raise ValueError(f"{args[0]} exited {result.returncode}, see {log.name}")
+    if result.stdout is not None:
+        return result.stdout.decode("utf-8", "replace").rstrip()
 
 
-def export(binary, run, record, log, *, workspace=None, timeout=None):
-    # Even read-only Git operations can consult repository-controlled config.
-    mounts = [("--ro-bind", workspace or run / "workspace", "/work")]
-
+def export(run, record, log, *, workspace=None, timeout=None):
     def git(*args, output=subprocess.PIPE):
-        return isolated(binary, mounts, ["git", *args], log, output, timeout=timeout)
+        return execute(workspace or run / "workspace", ["git", *args], log, output, timeout)
 
     ref = "refs/heads/" + record["branch"]
     if git("symbolic-ref", "HEAD") != ref:
@@ -91,7 +83,7 @@ def export(binary, run, record, log, *, workspace=None, timeout=None):
 # hooks, index, untracked files, replacement refs, or the agent's environment.
 CHECKOUT = """
 git init -q --template= --object-format="$1" --initial-branch="$2"
-git -c fetch.fsckObjects=true fetch -q --no-tags /delivery.bundle "refs/heads/$2"
+git -c fetch.fsckObjects=true fetch -q --no-tags "$5" "refs/heads/$2"
 actual=$(git rev-parse --verify 'FETCH_HEAD^{commit}')
 test "$actual" = "$3" || { echo "Bundle does not match recorded commit" >&2; exit 1; }
 git merge-base --is-ancestor "$4" "$3"
@@ -103,38 +95,41 @@ git diff --stat --no-ext-diff "$4" "$3"
 """
 
 
-def verify(binary, run, record, log, timeout=None):
+def verify(run, record, log, timeout=None):
     if digest(run / "acceptance") != record["acceptance_sha256"]:
         raise ValueError("acceptance snapshot changed")
     if record["commit"] == record["base"]:
         raise ValueError("no new commit on the delivery branch")
-    with tempfile.TemporaryDirectory(dir=run) as checkout:
-        work = ("--bind", checkout, "/work")
-        mounts = [work, ("--ro-bind", run / "delivery.bundle", "/delivery.bundle")]
+    with tempfile.TemporaryDirectory(dir=run) as temp:
+        root = Path(temp)
+        checkout = root / "checkout"
+        checkout.mkdir()
         fmt = "sha256" if len(record["base"]) == 64 else "sha1"
-        record["changes"] = isolated(binary, mounts, [
+        record["changes"] = execute(checkout, [
             "/bin/sh", "-ec", CHECKOUT, "checkout", fmt, record["branch"],
-            record["commit"], record["base"],
-        ], log, timeout=timeout)
+            record["commit"], record["base"], str(run / "delivery.bundle"),
+        ], log, timeout=timeout, env=environment(root))
         if not record["changes"]:
             raise ValueError("delivery has no changes from the base")
-        mounts = [work, ("--ro-bind", run / "acceptance", "/acceptance")]
-        isolated(binary, mounts, ["/bin/sh", "-e", "/acceptance/check.sh"], log, log, timeout=timeout)
+        checks = root / "acceptance"
+        shutil.copytree(run / "acceptance", checks, symlinks=True)
+        if digest(checks) != record["acceptance_sha256"]:
+            raise ValueError("acceptance snapshot changed")
+        env = dict(environment(root), ACCEPTANCE=str(checks))
+        execute(checkout, ["/bin/sh", "-e", str(checks / "check.sh")], log, log, timeout, env=env)
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, epilog=WARNING)
     parser.add_argument("run", type=Path)
     args = parser.parse_args(argv)
     try:
         run = args.run.expanduser().resolve()
         record = json.loads((run / "run.json").read_text())
-        binary = shutil.which("bwrap", path=os.defpath)
-        if not binary:
-            raise ValueError("Bubblewrap is required")
+        print(WARNING, file=sys.stderr)
         with tempfile.NamedTemporaryFile(dir=run, prefix="replay-", delete=False) as log:
             print(f"Log: {log.name}", flush=True)
-            verify(binary, run, record, log, timeout=record["seconds"])
+            verify(run, record, log, timeout=record["seconds"])
         print(f"Acceptance passed: {record['commit']}")
         return 0
     except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as exc:

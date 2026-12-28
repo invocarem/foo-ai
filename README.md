@@ -151,7 +151,7 @@ foo-ai --until "python -m unittest" --max-steps 80 --max-seconds 900 "Fix the pa
 
 The check runs directly in the workspace after each attempt. Use a trusted command and workspace. Shell commands requested by the model still need their usual approval.
 
-For unattended work on Linux, the [supervisor](docs/supervisor.md) runs the agent and check in a Bubblewrap sandbox on a new branch in a private copy of the repository. Run it from the Foo AI source checkout.
+For trusted tasks on Linux, the [supervisor](docs/supervisor.md) runs the agent and checks on a new branch in a private copy of the repository. **Commands retain your account’s filesystem and network access.** Run it from the Foo AI source checkout.
 
 ```sh
 python3 -m foo_ai.supervisor --repo ~/code/my-project --task ~/tasks/parser.md \

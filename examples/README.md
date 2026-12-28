@@ -5,6 +5,9 @@ fixtures, grading checks and offline controls live here. They use the
 [Linux supervisor](../docs/supervisor.md), Python 3.11+ and Git. No other
 checkout, virtual environment or third-party Python package is required.
 
+**Use trusted submissions only.** Commands and tests have your account’s
+filesystem and network access, including during replay.
+
 | Task | What the agent builds | Independent checks |
 | --- | --- | ---: |
 | [foo-from-docs](foo-from-docs/prompt.md) | The Foo CLI from this checkout's current CLI documents and built-in skills, within the [graded scope](foo-from-docs/fixture/reference.md) | 41 |
@@ -33,17 +36,15 @@ python3 examples/run.py foo-from-docs --provider home --max-steps 600 --max-seco
 The launcher commits only the public fixture and `TASK.md` into a temporary
 starter. For Foo it adds the CLI documents from [docs](../docs/README.md)
 and the two built-in skills. The supervisor supplies a private branch.
-It removes its own worker source before any model tools run. The agent
-can run the public tests, but the grader and control solutions are outside
-its workspace. The local check requires passing tests, a clean working tree
-and the specified commits.
+The grader and control solutions stay outside the workspace. The working
+directory does not prevent the agent from accessing them. The local check
+requires passing tests, a clean working tree and the specified commits.
 
-The supervisor exports the committed branch and checks it in a new sandbox.
+The supervisor exports the committed branch and checks it in a fresh checkout.
 The grader restores the supplied fixture, copies in the candidate package,
 runs the independent controls and reruns the public tests. The DragonScale
 and supervisor tasks also require a nonempty passing submitted test suite.
-The supervisor task runs inside the existing sandbox. It excludes nested
-sandbox setup, model dispatch and host permissions.
+The supervisor task covers offline verification only.
 
 Read `report.txt` for the commit and outcome, `run.log` for the agent's
 work and `verify.log` for individual grading results. A partial score

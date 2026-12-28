@@ -763,13 +763,15 @@ def plan_edit(workspace: Path, args: dict) -> tuple[Path, str, str, str] | str:
 
 
 class Toolbox:
-    def __init__(self, workspace: Path, confirm, mcp=None, skills=None, asker=None, decisions=None, shell_dots=None):
+    def __init__(self, workspace: Path, confirm, mcp=None, skills=None, asker=None, decisions=None, shell_dots=None,
+                 shell_env=None):
         self.workspace = workspace.resolve()
         self.vision = False
         self.confirm = confirm
         self.mcp = mcp
         self.skills = skills
         self.asker = asker
+        self.shell_env = shell_env
         self.shell_dots = shell_dots
         self.skill_runner = None
         self.todos: list[dict] = []
@@ -1050,7 +1052,7 @@ class Toolbox:
             kwargs = {
                 "shell": True,
                 "cwd": str(self.workspace),
-                "env": os.environ.copy(),
+                "env": self.shell_env if self.shell_env is not None else os.environ.copy(),
                 "stdin": subprocess.DEVNULL,
                 "stdout": subprocess.PIPE,
                 "stderr": subprocess.STDOUT,
@@ -1201,7 +1203,7 @@ class Toolbox:
         kwargs = {
             "shell": True,
             "cwd": str(self.workspace),
-            "env": os.environ.copy(),
+            "env": self.shell_env if self.shell_env is not None else os.environ.copy(),
             "stdin": subprocess.DEVNULL,
             "stdout": subprocess.PIPE,
             "stderr": subprocess.PIPE,

@@ -264,7 +264,7 @@ def run_subagent(parent, skill: Skill, arguments: str) -> str:
     from foo_ai.tools import Toolbox
 
     tools = parent.toolbox
-    inner = Toolbox(tools.workspace, tools.confirm, shell_dots=tools.shell_dots)
+    inner = Toolbox(tools.workspace, tools.confirm, shell_dots=tools.shell_dots, shell_env=tools.shell_env)
     settings = parent.subagents.get(skill.name, SubagentSettings())
     provider = settings.provider_for(parent.provider)
     client = parent.client

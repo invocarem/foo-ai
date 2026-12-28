@@ -2,7 +2,7 @@ import json
 import os
 from pathlib import Path
 import shutil
-import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -19,6 +19,7 @@ def shell(command):
     }])
 
 
+@unittest.skipUnless(sys.platform == "linux", "Linux supervisor")
 class SupervisorTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -42,20 +43,8 @@ class SupervisorTests(unittest.TestCase):
     def git(self, *args):
         return supervisor.git(self.repo, *args)
 
-    def bwrap(self):
-        binary = shutil.which("bwrap", path=os.defpath)
-        if not binary:
-            self.skipTest("requires Bubblewrap")
-        probe = subprocess.run([binary, "--unshare-all", "--unshare-user", "--disable-userns",
-                                "--ro-bind", "/usr", "/usr", "--ro-bind", "/lib", "/lib",
-                                "--ro-bind", "/lib64", "/lib64", "/usr/bin/true"], capture_output=True)
-        if probe.returncode:
-            self.skipTest(probe.stderr.decode())
-        return binary
-
     def test_private_git_and_pinned_base(self):
-        binary = self.bwrap()
-        run, record = supervisor.prepare(self.repo, self.runs, binary)
+        run, record = supervisor.prepare(self.repo, self.runs)
         workspace = run / "workspace"
         self.assertEqual(self.base, record["base"])
         self.assertEqual(supervisor.git(workspace, "branch", "--show-current"), record["branch"])
@@ -64,10 +53,25 @@ class SupervisorTests(unittest.TestCase):
         self.assertEqual(supervisor.git(workspace, "remote"), "")
         self.assertEqual(self.git("branch", "--format=%(refname:short)"), "main")
         with self.assertRaisesRegex(ValueError, "outside"):
-            supervisor.prepare(self.repo, self.repo / "runs", binary)
+            supervisor.prepare(self.repo, self.repo / "runs")
 
-    def test_source_config_cannot_execute_on_host(self):
-        binary = self.bwrap()
+    def test_session_state_is_ignored_without_gitignore(self):
+        self.assertFalse((self.repo / ".gitignore").exists())
+        command = """
+            set -e
+            test -z "$(git status --porcelain)"
+            echo fixed > file
+            git commit -am fix
+        """
+        run, _, _ = self.run_task('test -z "$(git status --porcelain)"', [
+            shell(command), Completion(content="done"),
+        ])
+        workspace = run / "workspace"
+        self.assertTrue((workspace / ".foo-ai").is_dir())
+        self.assertEqual(supervisor.git(workspace, "status", "--porcelain"), "")
+        self.assertEqual(supervisor.git(workspace, "ls-files", ".foo-ai"), "")
+
+    def test_prepare_does_not_fetch_from_source(self):
         sentinel = self.root / "host-sentinel"
         hook = self.root / "pack-hook"
         hook.write_text(f"#!/bin/sh\necho pwned > {sentinel}\n")
@@ -82,21 +86,14 @@ class SupervisorTests(unittest.TestCase):
             return host_git(directory, *args)
 
         with patch.object(supervisor, "git", side_effect=record):
-            run, metadata = supervisor.prepare(self.repo, self.runs, binary)
+            run, metadata = supervisor.prepare(self.repo, self.runs)
         self.assertFalse(sentinel.exists())
         self.assertEqual(metadata["base"], self.base)
         self.assertNotIn(metadata["source"],
                          [arg for _, args in calls if "fetch" in args for arg in args])
         self.assertEqual(supervisor.git(run / "workspace", "show", "HEAD:file"), "committed")
 
-    def test_no_unsandboxed_fallback(self):
-        with patch("shutil.which", return_value=None), patch.object(supervisor, "supervise") as start:
-            self.assertEqual(supervisor.main(self.args + ["--until", "true"]), 1)
-            start.assert_not_called()
-        self.assertFalse(self.runs.exists())
-
-    def isolated(self, check, replies, expected=0):
-        self.bwrap()
+    def run_task(self, check, replies, expected=0):
         with patch.dict(os.environ, FOO_AI_API_KEY="super-secret"), patch.object(
             supervisor.Client, "complete", side_effect=replies
         ) as complete:
@@ -113,36 +110,34 @@ class SupervisorTests(unittest.TestCase):
         self.assertEqual(self.git("branch", "--format=%(refname:short)"), "main")
         return run, log, complete.call_count
 
-    def test_isolated_shell_and_check(self):
-        sentinel = self.root / "sentinel"
-        sentinel.write_text("safe")
-        command = f"""
-            test "$(cat file)" = committed || exit 1
-            test ! -e private && test -z "$FOO_AI_API_KEY" || exit 1
-            if echo damaged > {self.repo}/file; then exit 1; fi
-            test ! -w /usr || exit 1
-            test ! -e /app/foo_ai && test -z "$(find /tmp -name worker.py)" || exit 1
-            test "$(readlink /proc/self/ns/net)" != "{os.readlink('/proc/self/ns/net')}" || exit 1
-            echo fixed > file && git commit -am fix
+    def test_private_workspace_shell_and_check(self):
+        command = """
+            set -e
+            test "$(cat file)" = committed
+            test ! -e private
+            test -z "$FOO_AI_API_KEY"
+            test -z "$ACCEPTANCE"
+            test "$(git rev-parse --show-toplevel)" = "$PWD"
+            echo fixed > file
+            git commit -am fix
         """
-        check = f"if echo damaged > {sentinel}; then exit 1; fi; test $(git show HEAD:file) = fixed"
-        run, log, count = self.isolated(check, [Completion(content="try"), shell(command),
-                                                 Completion(content="done")])
+        check = 'test -z "$FOO_AI_API_KEY" && test "$(git show HEAD:file)" = fixed'
+        run, log, count = self.run_task(check, [Completion(content="try"), shell(command),
+                                                Completion(content="done")])
         self.assertEqual(count, 3)
         self.assertIn("Check failed", log)
-        self.assertEqual(sentinel.read_text(), "safe")
         self.assertEqual((run / "workspace/file").read_text(), "fixed\n")
         self.assertEqual(json.loads((run / "run.json").read_text())["status"], "check passed")
 
     def test_budget_stops_retries(self):
         self.args.extend(["--max-steps", "1"])
-        _, log, count = self.isolated("false", [Completion(content="done")], expected=1)
+        _, log, count = self.run_task("false", [Completion(content="done")], expected=1)
         self.assertEqual(count, 1)
         self.assertIn("Budget exhausted", log)
 
     def test_no_shell_stops_before_check(self):
         self.args.append("--no-shell")
-        run, log, count = self.isolated("touch checked", [shell("touch executed")], expected=1)
+        run, log, count = self.run_task("touch checked", [shell("touch executed")], expected=1)
         self.assertEqual(count, 1)
         self.assertIn("Blocked: shell command not approved", log)
         for name in ("checked", "executed"):
@@ -157,7 +152,7 @@ class SupervisorTests(unittest.TestCase):
             Completion(content="verdict"),
             Completion(content="done"),
         ]
-        run, log, count = self.isolated("true", replies)
+        run, log, count = self.run_task("true", replies)
         self.assertEqual(count, 4)
         self.assertIn("[review] error: unknown tool 'shell'", log)
         self.assertFalse((run / "workspace" / "review-ran").exists())
@@ -181,7 +176,7 @@ class SupervisorTests(unittest.TestCase):
             Completion(content="created"),
             Completion(content="done"),
         ]
-        run, log, count = self.isolated("true", replies)
+        run, log, count = self.run_task("true", replies)
         self.assertEqual(count, 4)
         self.assertIn("[touchy] error: unknown tool 'shell'", log)
         self.assertFalse((run / "workspace" / "skill-marker").exists())
@@ -191,7 +186,7 @@ class SupervisorTests(unittest.TestCase):
             "header": "Access", "question": "Allow extra access?",
             "options": [{"label": "Yes"}, {"label": "No"}],
         }]})}
-        _, log, count = self.isolated("true", [Completion(tool_calls=[
+        _, log, count = self.run_task("true", [Completion(tool_calls=[
             {"id": "ask", "type": "function", "function": call},
         ])], expected=1)
         self.assertEqual(count, 1)
@@ -199,14 +194,26 @@ class SupervisorTests(unittest.TestCase):
 
     def test_wall_clock_deadline(self):
         self.args.extend(["--max-seconds", "1"])
-        run, _, _ = self.isolated("sleep 20", [Completion(content="done")], expected=1)
+        run, _, _ = self.run_task("sleep 20", [Completion(content="done")], expected=1)
         self.assertEqual(json.loads((run / "run.json").read_text())["status"], "timed out")
+
+    def test_deadline_covers_acceptance(self):
+        self.args.extend(["--max-seconds", "2"])
+        self.acceptance("sleep 15")
+        run, _, _ = self.run_task("true", [
+            shell("echo fixed > file && git commit -am fix"), Completion(content="done"),
+        ], expected=1)
+        record = json.loads((run / "run.json").read_text())
+        self.assertEqual(record["local"], "passed")
+        self.assertEqual(record["status"], "timed out")
+        self.assertEqual(record["acceptance"], "failed")
+        self.assertFalse(record["tested"])
 
     def test_external_file_request_blocks(self):
         call = {"name": "write_file", "arguments": json.dumps({
             "path": "../outside", "content": "should not be written",
         })}
-        run, log, count = self.isolated("true", [Completion(tool_calls=[
+        run, log, count = self.run_task("true", [Completion(tool_calls=[
             {"id": "write", "type": "function", "function": call},
         ])], expected=1)
         self.assertEqual(count, 1)
@@ -226,25 +233,25 @@ class SupervisorTests(unittest.TestCase):
 
         checks = self.acceptance("""
             test -z "$(git status --porcelain)"
-            test ! -e /app/foo_ai
             test ! -e .foo-ai
             test ! -e scratch
-            test ! -w /acceptance/check.sh
+            test -f "$ACCEPTANCE/check.sh"
+            echo disposable > "$ACCEPTANCE/scratch"
             test -z "$FOO_AI_API_KEY"
-            cmp file /acceptance/expected
+            cmp file "$ACCEPTANCE/expected"
             test -f tests.py
             test -f README.md
             git rev-parse HEAD
             echo changed > file
         """)
         command = """
-            test ! -e /acceptance || exit 1
+            test -z "$ACCEPTANCE" || exit 1
             echo fixed > file
             touch tests.py README.md
             git add file tests.py README.md && git commit -m fix
             touch scratch
         """
-        run, _, _ = self.isolated("test -e scratch", [shell(command), Completion(content="done")])
+        run, _, _ = self.run_task("test -e scratch", [shell(command), Completion(content="done")])
         record = json.loads((run / "run.json").read_text())
         self.assertTrue(record["tested"])
         self.assertEqual(record["status"], "tested")
@@ -253,6 +260,7 @@ class SupervisorTests(unittest.TestCase):
         self.assertIn(record["commit"], (run / "verify.log").read_text())
         self.assertIn(record["commit"], (run / "report.txt").read_text())
         self.assertEqual((run / "workspace/file").read_text(), "fixed\n")
+        self.assertFalse((run / "acceptance/scratch").exists())
         (checks / "check.sh").write_text("exit 1")
         (run / "workspace").rename(run / "unavailable")
         self.assertEqual(verify.main([str(run)]), 0)
@@ -260,9 +268,9 @@ class SupervisorTests(unittest.TestCase):
         self.assertEqual(verify.main([str(run)]), 1)
 
     def test_missing_required_file_fails_despite_local_pass(self):
-        self.acceptance("test -f required && cmp file /acceptance/expected\n")
+        self.acceptance('test -f required && cmp file "$ACCEPTANCE/expected"\n')
         command = "echo fixed > file && git commit -am fix && touch required"
-        run, _, _ = self.isolated("test -f required", [shell(command), Completion(content="done")], 1)
+        run, _, _ = self.run_task("test -f required", [shell(command), Completion(content="done")], 1)
         record = json.loads((run / "run.json").read_text())
         self.assertEqual(record["local"], "passed")
         self.assertEqual(record["acceptance"], "failed")
@@ -272,14 +280,14 @@ class SupervisorTests(unittest.TestCase):
 
     def test_no_delivery_commit(self):
         self.acceptance("true")
-        run, _, _ = self.isolated("true", [Completion(content="done")], 1)
+        run, _, _ = self.run_task("true", [Completion(content="done")], 1)
         record = json.loads((run / "run.json").read_text())
         self.assertFalse(record["tested"])
         self.assertIn("no new commit", record["problem"])
 
     def test_wrong_branch_is_rejected(self):
         self.acceptance("true")
-        run, _, _ = self.isolated("true", [shell("git switch -c other"), Completion(content="done")], 1)
+        run, _, _ = self.run_task("true", [shell("git switch -c other"), Completion(content="done")], 1)
         self.assertIn("left the delivery branch", (run / "report.txt").read_text())
 
     def test_foo_cli_feature_on_fresh_checkout(self):
@@ -317,7 +325,7 @@ END
             git add foo_ai/cli.py README.md test_version.py
             git commit -m 'Add -V alias'
         """
-        run, _, _ = self.isolated("python3 -B -m unittest test_version",
+        run, _, _ = self.run_task("python3 -B -m unittest test_version",
                                   [shell(command), Completion(content="done")])
         self.assertEqual(verify.main([str(run)]), 0)
         record = json.loads((run / "run.json").read_text())
@@ -327,7 +335,6 @@ END
         self.assertEqual(verify.main([str(run)]), 1)
 
     def test_invalid_acceptance_snapshot_stops_before_dispatch(self):
-        self.bwrap()
         checks = self.acceptance("true")
         (checks / "linked").symlink_to(self.task)
         with patch.object(supervisor, "supervise") as start:
@@ -340,7 +347,7 @@ END
 
     def test_empty_commit_does_not_count_as_delivery(self):
         self.acceptance("true")
-        run, _, _ = self.isolated("true", [
+        run, _, _ = self.run_task("true", [
             shell("git commit --allow-empty -m empty"), Completion(content="done"),
         ], 1)
         self.assertIn("no changes from the base", (run / "report.txt").read_text())

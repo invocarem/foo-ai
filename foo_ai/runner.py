@@ -38,11 +38,11 @@ def _expired(signum, frame):
     raise RunStopped("Budget exhausted (--max-seconds)")
 
 
-def _check(workspace, command):
+def _check(workspace, command, env=None):
     # Keep the tail (usually the failing assertions) without buffering a full log.
     with tempfile.TemporaryFile() as log:
         proc = subprocess.Popen(
-            command, shell=True, cwd=workspace, stdin=subprocess.DEVNULL,
+            command, shell=True, cwd=workspace, env=env, stdin=subprocess.DEVNULL,
             stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
         )
         try:
@@ -74,7 +74,7 @@ def run_until(agent, prompt, command, seconds):
         attempt = prompt
         while True:
             agent.ask(attempt)
-            code, output = _check(agent.toolbox.workspace, command)
+            code, output = _check(agent.toolbox.workspace, command, agent.toolbox.shell_env)
             if code == 0:
                 return
             if agent.sink is not None:
