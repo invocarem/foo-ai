@@ -94,7 +94,7 @@ Each run gets its own private directory.
   are copied from the original checkout. Its local exclude file hides
   `.foo-ai/`, where Foo saves its transcript.
 - `run.json` records the base, branch, source, task, check, permissions, model,
-  budgets and status. It stays outside the working tree.
+  budgets, subagent settings and status. It stays outside the working tree.
 - `prepare.log` captures errors from the source export.
 - `run.log` captures agent output and errors. Inspect it for failed checks
   and blockers. Treat logs and the workspace, including Git configuration,
@@ -114,8 +114,9 @@ workspace contents. Shell tools and local checks inherit a minimal environment
 with temporary `HOME` and `TMPDIR`, system `PATH` and a Git identity. The
 supervisor does not pass provider keys in that environment. Files on the
 host remain accessible. Submodules are not initialized. MCP servers, workspace
-configuration overrides, per-skill provider settings, Channel and notifications
-are disabled.
+configuration overrides, Channel and notifications are disabled. The launch
+file's `[subagents.*]` settings apply to skill subagents and are recorded in
+`run.json`.
 
 Model shell commands are preapproved by default. Set `--no-shell`
 to deny them, including inside skill subagents. The supplied checks still

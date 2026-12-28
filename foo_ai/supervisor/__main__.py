@@ -74,17 +74,29 @@ class WorkspaceTools(Toolbox):
         return result
 
 
-class LimitedClient(Client):
-    """Include summaries and context retries in the provider call limit."""
+class _StepLimit:
+    """One provider-call count shared by every copy of a limited client."""
 
-    def __init__(self, provider, steps):
-        super().__init__(provider, timeout=300)
-        self.remaining = steps
+    def __init__(self, remaining):
+        self.remaining = remaining
 
-    def complete(self, messages, tools, sink):
+    def take(self):
         if not self.remaining:
             raise RunStopped("Budget exhausted (--max-steps)")
         self.remaining -= 1
+
+
+class LimitedClient(Client):
+    """Include summaries, context retries and skill subagents in the call limit."""
+
+    def __init__(self, provider, steps):
+        super().__init__(provider, timeout=300)
+        # run_subagent copies this client to apply a subagent's provider
+        # settings; the copy keeps drawing from the same count.
+        self.limit = _StepLimit(steps)
+
+    def complete(self, messages, tools, sink):
+        self.limit.take()
         return super().complete(messages, tools, sink)
 
 
@@ -112,7 +124,7 @@ def supervise(run, provider, job):
         tools = WorkspaceTools(workspace, lambda _: job["shell"], skills=skills,
                                decisions=session.decisions, shell_env=env)
         agent = Agent(provider, session, tools, LimitedClient(provider, job["steps"]),
-                      CliSink(False, True), job["steps"])
+                      CliSink(False, True), job["steps"], subagents=job["subagents"])
         try:
             run_until(agent, job["prompt"], job["check"], job["seconds"])
         except ChatError as exc:
@@ -129,6 +141,16 @@ class Deadline(BaseException):
 
 def expired(*_):
     raise Deadline("wall clock budget exhausted")
+
+
+def subagent_record(subagents):
+    """The launch file's ``[subagents]`` settings as ``run.json`` records them."""
+    return {
+        name: {key: value for key, value in
+               (("reasoning_effort", item.reasoning_effort), ("max_steps", item.max_steps))
+               if value is not None}
+        for name, item in sorted(subagents.items())
+    }
 
 
 def report(run, record):
@@ -170,12 +192,16 @@ def main(argv=None):
             raise ValueError("budgets must be positive")
         provider = config.provider
         job = dict(prompt=prompt, shell=not args.no_shell, check=args.until, steps=steps, seconds=args.max_seconds,
-                   model=provider.model, vision=provider.vision, context_window=provider.context_window)
+                   model=provider.model, vision=provider.vision, context_window=provider.context_window,
+                   subagents=config.subagents)
         started = time.monotonic()
         run, metadata = prepare(args.repo.expanduser().resolve(), args.runs.expanduser().resolve())
         record = run / "run.json"
-        metadata.update(job, provider=provider.name, status="started", tested=False,
+        metadata.update({key: value for key, value in job.items() if key != "subagents"},
+                        provider=provider.name, status="started", tested=False,
                         local="pending", acceptance="not requested")
+        if job["subagents"]:
+            metadata["subagents"] = subagent_record(job["subagents"])
         previous = signal.signal(signal.SIGALRM, expired)
         try:
             if args.acceptance:

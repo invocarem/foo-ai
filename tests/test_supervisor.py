@@ -1,3 +1,4 @@
+import copy
 import json
 import os
 from pathlib import Path
@@ -351,3 +352,50 @@ END
             shell("git commit --allow-empty -m empty"), Completion(content="done"),
         ], 1)
         self.assertIn("no changes from the base", (run / "report.txt").read_text())
+
+    def test_launch_subagent_settings_apply_to_skill_subagents(self):
+        launch = self.root / "launch.toml"
+        launch.write_text('[subagents.review]\nreasoning_effort = "high"\nmax_steps = 2\n')
+        self.args.extend(["--launch", str(launch)])
+        call = {"name": "run_skill", "arguments": json.dumps({"name": "review", "arguments": "focus"})}
+        replies = [
+            Completion(tool_calls=[{"id": "skill", "type": "function", "function": call}]),
+            Completion(content="reviewed"),
+            Completion(content="done"),
+        ]
+        providers = []
+
+        def answer(client, messages, tools, sink):
+            providers.append(client.provider)
+            return replies.pop(0)
+
+        with patch.object(supervisor.Client, "complete", autospec=True, side_effect=answer):
+            result = supervisor.main(self.args + ["--until", "true"])
+        self.assertEqual(result, 0)
+        run, = self.runs.iterdir()
+        record = json.loads((run / "run.json").read_text())
+        self.assertEqual(record["subagents"], {"review": {"reasoning_effort": "high", "max_steps": 2}})
+        self.assertEqual(
+            [provider.extra_body["chat_template_kwargs"]["reasoning_effort"] for provider in providers],
+            ["max", "high", "max"],
+        )
+
+    def test_run_json_omits_subagents_when_the_launch_file_sets_none(self):
+        launch = self.root / "launch.toml"
+        launch.write_text("[providers.home]\nmodel = 'bench-model'\n")
+        self.args.extend(["--launch", str(launch)])
+        run, _, _ = self.run_task("true", [Completion(content="done")])
+        record = json.loads((run / "run.json").read_text())
+        self.assertNotIn("subagents", record)
+
+    def test_copied_subagent_client_shares_the_step_limit(self):
+        provider = supervisor.load_config("home", directory=self.root).provider
+        client = supervisor.LimitedClient(provider, 2)
+        clone = copy.copy(client)
+        with patch.object(supervisor.Client, "complete",
+                          return_value=Completion(content="ok")) as complete:
+            client.complete([], None, None)
+            clone.complete([], None, None)
+            with self.assertRaises(supervisor.RunStopped):
+                client.complete([], None, None)
+        self.assertEqual(complete.call_count, 2)
