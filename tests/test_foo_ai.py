@@ -60,7 +60,14 @@ from foo_ai.mcp import McpPool, advertise_name, render_tool_result
 from foo_ai.notify import Notifier, NotifyError
 from foo_ai.prompt import SYSTEM_PROMPT
 from foo_ai.session import Session, SessionSaveError
-from foo_ai.skill import RestrictedToolbox, command_allowed, load_skills, skills_banner, system_prompt
+from foo_ai.skill import (
+    RestrictedToolbox,
+    command_allowed,
+    load_skills,
+    skills_banner,
+    system_prompt,
+    without_shell,
+)
 from foo_ai.tools import TOOL_SCHEMAS, Toolbox, format_jobs, parse_arguments
 from foo_ai.usage import compact, format_usage_line, parse_usage
 
@@ -5683,6 +5690,40 @@ class SkillTests(unittest.TestCase):
             ],
         )
         self.assertEqual(skills_banner(replaced), "Skills: /check, /explore, /review.")
+
+    def test_without_shell_removes_skill_shell_tools(self):
+        self._write_skill(
+            "touchy",
+            "---\nname: touchy\ndescription: Touch files.\nrun: subagent\ntools: shell, read_file\n"
+            "shell:\n  - touch\n---\n\nTouch it.\n",
+        )
+        original = load_skills(self.workspace)
+        catalog = without_shell(original)
+        self.assertEqual(catalog.get("review").tools, ("read_file", "list_dir", "grep"))
+        self.assertEqual(catalog.get("review").shell, ())
+        self.assertEqual(catalog.get("touchy").tools, ("read_file",))
+        self.assertEqual(catalog.get("touchy").shell, ())
+        self.assertEqual(original.get("review").shell, ("git status", "git diff", "git log", "git show"))
+        self.assertEqual([skill.name for skill in catalog.entries],
+                         [skill.name for skill in original.entries])
+
+    def test_subagent_shell_is_denied_without_the_shell_tool(self):
+        catalog = without_shell(load_skills(self.workspace))
+        agent, _, _, client, _ = self._agent(
+            [
+                tool_call("run_skill", '{"name":"review","arguments":"focus"}'),
+                tool_call("shell", '{"command":"git status"}'),
+                answer("verdict"),
+                answer("done"),
+            ],
+            catalog=catalog,
+        )
+        self.assertEqual(agent.ask("please"), "done")
+        self.assertEqual(
+            [item["function"]["name"] for item in client.seen[1]["tools"]],
+            ["read_file", "list_dir", "grep"],
+        )
+        self.assertEqual(client.seen[2]["messages"][-1]["content"], "error: unknown tool 'shell'")
 
     def test_skipped_reasons_and_shell_guard(self):
         self._write_skill(

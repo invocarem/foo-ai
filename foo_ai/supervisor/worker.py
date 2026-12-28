@@ -9,7 +9,7 @@ from foo_ai.client import ChatError, Completion, _replay
 from foo_ai.config import Provider
 from foo_ai.runner import RunStopped
 from foo_ai.session import Session
-from foo_ai.skill import system_prompt
+from foo_ai.skill import system_prompt, without_shell
 from foo_ai.tools import Toolbox
 
 
@@ -38,6 +38,10 @@ class RemoteClient:
 
 def work(stream, skills):
     job = json.loads(stream.readline())
+    if not job["shell"]:
+        # Skill shell commands are preapproved by their prefixes, so remove
+        # the shell tool from every skill when model shell commands are denied.
+        skills = without_shell(skills)
     workspace = Path.cwd()
     prompt = system_prompt(skills, workspace) + (
         "\nUnattended run. Only /work persists. No external network or user interaction. "

@@ -148,6 +148,44 @@ class SupervisorTests(unittest.TestCase):
         for name in ("checked", "executed"):
             self.assertFalse((run / "workspace" / name).exists())
 
+    def test_no_shell_removes_builtin_skill_shell(self):
+        self.args.append("--no-shell")
+        call = {"name": "run_skill", "arguments": json.dumps({"name": "review", "arguments": "focus"})}
+        replies = [
+            Completion(tool_calls=[{"id": "skill", "type": "function", "function": call}]),
+            shell("git diff --output=review-ran"),
+            Completion(content="verdict"),
+            Completion(content="done"),
+        ]
+        run, log, count = self.isolated("true", replies)
+        self.assertEqual(count, 4)
+        self.assertIn("[review] error: unknown tool 'shell'", log)
+        self.assertFalse((run / "workspace" / "review-ran").exists())
+
+    def test_no_shell_removes_workspace_skill_shell(self):
+        skill = self.repo / ".foo-ai" / "skills" / "touchy" / "SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text(
+            "---\nname: touchy\ndescription: Create a marker.\nrun: subagent\n"
+            "tools: shell\nshell:\n  - touch\n---\n\nCreate the marker.\n"
+        )
+        self.git("add", ".foo-ai/skills/touchy/SKILL.md")
+        self.git("-c", "user.name=Test", "-c", "user.email=test@example.org",
+                 "commit", "-qm", "skill")
+        self.base = self.git("rev-parse", "HEAD")
+        self.args.append("--no-shell")
+        call = {"name": "run_skill", "arguments": json.dumps({"name": "touchy", "arguments": "now"})}
+        replies = [
+            Completion(tool_calls=[{"id": "skill", "type": "function", "function": call}]),
+            shell("touch skill-marker"),
+            Completion(content="created"),
+            Completion(content="done"),
+        ]
+        run, log, count = self.isolated("true", replies)
+        self.assertEqual(count, 4)
+        self.assertIn("[touchy] error: unknown tool 'shell'", log)
+        self.assertFalse((run / "workspace" / "skill-marker").exists())
+
     def test_ask_stops_without_input(self):
         call = {"name": "ask", "arguments": json.dumps({"questions": [{
             "header": "Access", "question": "Allow extra access?",

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import copy
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from foo_ai.config import SubagentSettings
@@ -248,6 +248,15 @@ def load_skills(workspace: Path, root: Path | None = None) -> SkillCatalog:
         builtin[skill.name] = skill
     entries = [builtin[name] for name in sorted(builtin)]
     return SkillCatalog(entries, skipped)
+
+
+def without_shell(catalog: SkillCatalog) -> SkillCatalog:
+    """The same catalog with the shell tool removed from every skill."""
+    entries = [
+        replace(skill, tools=tuple(name for name in skill.tools if name != "shell"), shell=())
+        for skill in catalog.entries
+    ]
+    return SkillCatalog(entries, list(catalog.skipped))
 
 
 def run_subagent(parent, skill: Skill, arguments: str) -> str:

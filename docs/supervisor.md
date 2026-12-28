@@ -113,7 +113,8 @@ MCP servers, workspace configuration overrides, per-skill provider settings,
 Channel and notifications are disabled.
 
 Model shell commands are preapproved inside the sandbox. Set `--no-shell`
-to deny them. The supplied check still runs and may execute repository code.
+to deny them, including inside skill subagents, which lose the `shell` tool.
+The supplied check still runs and may execute repository code.
 An unanswered `ask`, a denied shell request or a direct file tool requesting
 a path outside the workspace stops the run. Shell errors are normal command
 results. No command can request a remount or an unsandboxed retry.
