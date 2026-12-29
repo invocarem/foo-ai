@@ -206,6 +206,10 @@ class _HubSink:
         )
         self.hub._emit("tool_result", result, name=name, full=full, chars=len(result))
 
+    def wait_retry(self, delay):
+        if self.hub._cancelled.wait(delay):
+            raise Cancelled()
+
     def status(self, text: str) -> None:
         line = text.strip()
         if line == "":

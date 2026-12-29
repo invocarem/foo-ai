@@ -207,11 +207,7 @@ composer, so nothing is lost.
 phase looks like a silent round. Turn `thinking` on in the stage head to watch it
 arrive.
 
-A round that sends nothing for `--read-timeout` seconds fails with a `ChatError`
-instead of waiting forever: the page writes that error into the transcript and
-the activity pane, and the status returns to `ready`. A model server that is
-down, or one that has dropped a connection without closing it, therefore shows
-up as an error rather than a request that never ends.
+A round that sends nothing for `--read-timeout` seconds enters [automatic recovery](agent-loop.md#automatic-recovery). The page stays busy during the wait. If recovery fails, the page shows the error and returns to `ready`.
 
 ## The HTTP API
 
@@ -273,7 +269,7 @@ A refused request answers `{"ok": false, "error": "..."}`. The page polls
 One worker thread runs a request, so the server keeps answering while the model
 streams. The sink turns each stream event into an entry in the log; it is also
 where `Stop` takes effect, because the next chunk raises and the round ends the
-way Ctrl-C ends one in the CLI. A stopped or failed request is not retried, and
+way Ctrl-C ends one in the CLI. Stop also interrupts a retry wait. A stopped request stays stopped, and
 the next request repairs the tool calls that never got a result, as in
 [Session](session.md).
 

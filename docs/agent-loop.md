@@ -24,9 +24,18 @@ If every round within a positive `--max-steps` asks for tools, those tools have 
 
 Only a direct call to an `Agent` constructed with `max_steps <= 0` can reach the zero-round case. For a nonempty request, `Agent.ask` saves the user message, makes no model call and emits `Stopped: tool-call limit reached before a final answer.` without saving an assistant message. The CLI rejects these values before constructing the agent.
 
-A provider error raises `ChatError` from the round that failed. Text already streamed is not saved, and no partial assistant message is stored. The user message for this request is already on disk. There is no automatic retry. The transcript then ends on a turn the assistant never answered, which `/resume` answers. See [Unfinished turns](#unfinished-turns) and [Provider](provider.md) for the error text.
+## Automatic recovery
 
-A round that sends nothing for `--read-timeout` seconds fails that way instead of waiting forever, so a model server that stalled cannot hold the prompt. The error text is `cannot reach {url}: {reason}`. The console program prints it as usual and the prompt returns, so the next typed line or channel command runs; the page writes it into the transcript. Without the bound, a stalled round keeps the session busy: the channel still answers, the page still shows `Foo is working.`, and every command waits behind a turn that never ends. `--read-timeout 0` restores the unbounded wait.
+Foo retries a [temporary provider failure](provider.md#request) during the active request. This covers model rounds, subagents, context summaries and closing answers. Resend the same messages and tool schemas. Preserve the task list and completed tool results. Do not append another user message, start a new agent turn, run a partial tool call or rerun a completed tool. Text already printed can remain visible. Discard partial output from the saved transcript and the answer published to the channel.
+
+| Mode | Wait before each retry in seconds | Latest retry start |
+| --- | --- | --- |
+| Interactive CLI, one-shot or desktop | 1, 2, 4, 8, 15 | Within 60 seconds of the first failure |
+| `--until` or supervisor | 1, 2, 4, 8, 15, 30, 60, 120 | Within 300 seconds of the first failure |
+
+The schedule resets after a successful provider request. An integer `Retry-After` in seconds sets a minimum wait. If it would take the retry outside the window, propagate the failure. Each retry in a checked run spends one shared step. The run's original elapsed-time limit includes waits and remains in force. Ordinary agent retries stay within the interrupted round. A request already in flight keeps its socket stall bound, `--read-timeout` (300 seconds by default, 0 for no bound).
+
+Print one status when recovery starts and one on success. Only the final outcome triggers a completion or failure notification. Ctrl-C or the page's Stop cancels the wait. A permanent error or exhausted recovery window follows the usual error path. The unfinished turn remains available for [manual resume](#unfinished-turns). Never automatically resume a stopped turn, a dismissed question, a completed turn or an old transcript at launch.
 
 Ctrl-C during a tool aborts the remaining tools in that turn. The assistant message is already saved. The next request closes any tool call that has no result. See [Session](session.md).
 
@@ -139,7 +148,7 @@ Run the supplied command through the shell in the workspace with closed input. T
 
 On exit 0 print `Check passed` and exit 0. Otherwise report the exit code and last 20,000 bytes of merged output on standard error. If steps remain, repeat the original request in the next user message so its constraints survive context eviction. Include the check command, exit code and output from the latest failure only.
 
-Ordinary tool mistakes are retryable. Denied shell approval, dismissed or unavailable `ask`, and provider failures including failed summaries stop immediately with `Blocked` and the reason. Report `Budget exhausted` with the limiting flag when time or steps run out without a pass. Interrupt a running check on timeout or Ctrl-C, and kill its process group when the check exits, is interrupted or times out, so a child the check leaves behind does not outlive the attempt. A background wait counts against the same elapsed-time budget. On every exit from `--until`, stop and clear jobs the run started, leaving any earlier jobs alone.
+Ordinary tool mistakes are retryable. Denied shell approval, dismissed or unavailable `ask`, and provider failures that remain after any eligible recovery attempts, including failed summaries, stop with `Blocked` and the reason. Report `Budget exhausted` with the limiting flag when time or steps run out without a pass. Interrupt a running check on timeout or Ctrl-C, and kill its process group when the check exits, is interrupted or times out, so a child the check leaves behind does not outlive the attempt. A background wait counts against the same elapsed-time budget. On every exit from `--until`, stop and clear jobs the run started, leaving any earlier jobs alone.
 
 Exit codes:
 

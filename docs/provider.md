@@ -118,7 +118,7 @@ Do not add `temperature` or `max_tokens` unless they arrive inside `extra_body`.
 }
 ```
 
-HTTP errors raise `ChatError` with `HTTP {status} from {url}: {body}`. Decode the body as UTF-8 with invalid bytes replaced, and keep the first 2,000 characters. A connection failure raises `ChatError` with `cannot reach {url}: {reason}`. The agent loop does not retry either one.
+HTTP errors raise `ChatError` with `HTTP {status} from {url}: {body}`. Decode the body as UTF-8 with invalid bytes replaced, and keep the first 2,000 characters. A connection failure raises `ChatError` with `cannot reach {url}: {reason}`. The agent uses [automatic recovery](agent-loop.md#automatic-recovery) for refused, lost or timed-out connections, temporary DNS failures, incomplete reads, premature stream closure and HTTP 408, 429, 500, 502, 503 or 504. An unsupported `Retry-After` value leaves the error for manual handling. Authentication, certificate, malformed request and parsing errors do not trigger automatic recovery.
 
 The rules above are `api = "chat"`, the default. `home` and `deepseek-flash_1` stay on it. `chat_template_kwargs.reasoning_effort` is a local-server flag and is not the OpenAI parameter.
 
@@ -178,6 +178,8 @@ From each event, parse `usage` when present. A later event can carry usage with 
 | `reasoning_content`, else `reasoning` | Append it and stream it to the CLI. |
 | `content` | Append it and stream it to the CLI. Null or missing content adds nothing. |
 | `tool_calls[]` | Join fragments that share `index`. A missing index is 0. |
+
+A chat SSE stream needs `[DONE]` or a nonempty `choices[0].finish_reason` before EOF. Otherwise discard the partial response and treat the interruption as a temporary failure. This rule does not apply to a one-shot JSON reply.
 
 Tool-call assembly: the latest non-empty `id` replaces the id; `function.name` is concatenated; `function.arguments` is concatenated when it is a string, and a non-string fragment is appended as `json.dumps` of that value. The first time the name becomes non-empty, tell the CLI to print `→` with the name so far. Order the finished calls by the first time each index was seen.
 

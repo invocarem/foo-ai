@@ -107,7 +107,7 @@ The repair is written to disk when the next request is saved. Quitting without s
 
 ## Unfinished turns
 
-A provider error, a stalled round, an interrupt, or the page's Stop leaves the file ending on the user message, the last tool result, or an assistant message whose tool calls have no result yet: the assistant never answered that turn. `/resume` sends the file as it stands, so the file gains the answer and no second user message. Unpaired tool calls are repaired first and saved with that answer. A turn the user ended by dismissing an `ask` question also ends on a tool result, but it is finished and `/resume` refuses it. See [Agent loop](agent-loop.md#unfinished-turns).
+An unrecovered provider error, an interrupt, or the page's Stop leaves the file ending on the user message, the last tool result, or an assistant message whose tool calls have no result yet: the assistant never answered that turn. `/resume` sends the file as it stands, so the file gains the answer and no second user message. Unpaired tool calls are repaired first and saved with that answer. A turn the user ended by dismissing an `ask` question also ends on a tool result, but it is finished and `/resume` refuses it. See [Agent loop](agent-loop.md#unfinished-turns).
 
 ## Reset
 

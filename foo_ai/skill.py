@@ -7,6 +7,7 @@ import re
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from foo_ai import recovery
 from foo_ai.config import SubagentSettings
 from foo_ai.prompt import SYSTEM_PROMPT
 from foo_ai.session import Session
@@ -103,6 +104,9 @@ class ChildSink:
     def tool_result(self, name: str, result: str) -> None:
         if self.verbose and self.parent is not None:
             self.parent.content(f"\n[{self.name}] {result}\n")
+
+    def wait_retry(self, delay):
+        recovery.wait(self.parent, delay)
 
     def status(self, text: str) -> None:
         if self.parent is None:

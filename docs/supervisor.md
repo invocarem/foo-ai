@@ -128,7 +128,7 @@ execute repository code. An unanswered `ask`, a denied shell request or a
 direct file tool requesting a path outside the workspace stops the run.
 
 The supervisor caps provider calls at `--max-steps` (launch setting or 200 by
-default), including summaries. The agent and independent verification share
+default), including summaries. Temporary provider failures use the [checked-run retry schedule](agent-loop.md#automatic-recovery). Each retry counts toward the provider-call limit. The agent and independent verification share
 `--max-seconds` (default 1800) after preparation. Replay uses the recorded
 seconds limit for each step.
 

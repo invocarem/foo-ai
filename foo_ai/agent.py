@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-import json
-
-from foo_ai.client import ChatError, Client
-from foo_ai.context import Context, TODO_NUDGE_PREFIX
+from foo_ai.client import ChatError
+from foo_ai.context import Context, TODO_NUDGE_PREFIX, _context_length_error
+from foo_ai.recovery import complete_round
 from foo_ai.runner import active_run, RunStopped
 from foo_ai.skill import render_inline, run_subagent
 from foo_ai.tools import ASK_DISMISSED, ASK_NO_USER, ASK_SKIPPED
@@ -14,83 +13,6 @@ from foo_ai.vision import ToolResult
 
 _STOP = "Stopped: tool-call limit reached before a final answer."
 _NUDGE_LIMIT = 2
-_CONTEXT_ERROR_HINTS = (
-    "context_length_exceeded",
-    "maximum context length",
-    "context length exceeded",
-    "exceeds the context length",
-    "exceeds the context window",
-    "context window exceeded",
-    "prompt is too long",
-    "too many tokens in the prompt",
-)
-
-
-_DSML_OPEN = ("<｜DSML｜ calls>", "<｜DSML｜ tool_calls>")
-_TOOL_CORRECTION = (
-    "The previous response printed tool markup. No tool ran. Continue using the "
-    "provided tool calling interface, or give a final answer in plain text. "
-    "For background job status use the shell tool with the read argument, "
-    "not a separate read tool."
-)
-
-
-def _after_job_operation(messages):
-    """Look only at the batch that produced the current tool results."""
-    if not messages or messages[-1].get("role") != "tool":
-        return False
-    for message in reversed(messages):
-        if message.get("role") == "tool":
-            continue
-        for call in message.get("tool_calls") or []:
-            function = call.get("function", {})
-            if function.get("name") != "shell":
-                continue
-            try:
-                args = json.loads(function.get("arguments", ""))
-            except (TypeError, ValueError):
-                continue
-            if isinstance(args, dict) and (args.get("background") is True or "read" in args or "id" in args):
-                return True
-        break
-    return False
-
-
-class _ContentGuard:
-    """Hold only a possible leading DSML block, even across stream chunks."""
-
-    def __init__(self, sink):
-        self.reasoning = sink.reasoning
-        self.tool_name = sink.tool_name
-        self._send = sink.content
-        self.prefix = ""
-        self.streaming = False
-        self.holding = False
-
-    def content(self, piece):
-        if self.streaming:
-            self._send(piece)
-            return
-        if self.holding:
-            return
-        self.prefix += piece
-        start = self.prefix.lstrip()
-        if start.startswith(_DSML_OPEN):
-            self.holding = True
-        elif not any(tag.startswith(start) for tag in _DSML_OPEN):
-            self.streaming = True
-            self._send(self.prefix)
-
-    def finish(self, content):
-        if not self.streaming and content:
-            self._send(content)
-
-
-def _context_length_error(exc: ChatError) -> bool:
-    text = str(exc).lower()
-    if text.startswith("http 429") or "rate limit" in text:
-        return False
-    return any(hint in text for hint in _CONTEXT_ERROR_HINTS)
 
 
 def todo_nudge(items: list[dict]) -> str:
@@ -289,29 +211,6 @@ class Agent:
         return _STOP
 
     def _complete(self, schemas, correcting=False):
-        def request():
-            sent = list(self.session.messages)
-            if correcting:
-                sent.append({"role": "user", "content": _TOOL_CORRECTION})
-            sink = self.sink
-            if sink is not None and self.provider.api == "chat":
-                sink = _ContentGuard(sink)
-            client = self.client
-            if isinstance(client, Client) and self.provider.api == "chat" and schemas:
-                deepseek = self.provider.model.lower().split("/")[-1].startswith("deepseek")
-                if correcting or (deepseek and _after_job_operation(sent)):
-                    client = client.non_streaming()
-            completion = client.complete(sent, schemas, sink)
-            leaked = (
-                self.provider.api == "chat"
-                and not completion.tool_calls
-                and completion.content.lstrip().startswith(_DSML_OPEN)
-                and "<｜DSML｜ invoke " in completion.content
-            )
-            if isinstance(sink, _ContentGuard) and not leaked:
-                sink.finish(completion.content)
-            return sent, completion, leaked
-
         self.context.fit(
             self.session,
             self.provider.context_window,
@@ -319,13 +218,13 @@ class Agent:
             self.sink,
         )
         try:
-            return request()
+            return complete_round(self, schemas, correcting)
         except ChatError as exc:
             if not _context_length_error(exc):
                 raise
             if not self.context.force_discard(self.session, self.provider.context_window, self.sink):
                 raise
-            return request()
+            return complete_round(self, schemas, correcting)
 
     def _closing_answer(self) -> str:
         sent, completion, leaked = self._complete(None)

@@ -57,10 +57,10 @@ Start with [background output](#3-read-background-commands). Then try diagnosing
 
 ## Goals
 
-Goals 1–3 and 7a are complete. See [Progress](#progress) for the trial results.
+Goals 1–3, 7a and 8 are complete for the cases in [Progress](#progress).
 
-1. **Next up is the [goal 7b](#7b-prove-the-delivered-commit) overnight trial.** Repeat the scripted verification with a live model.
-2. [Goal 8](#8-recover-automatically) addresses model-server failures that currently end a `--until` run.
+1. The [goal 7b](#7b-prove-the-delivered-commit) live version alias trial passed acceptance. Confirm replay of the saved delivery and record the missing-file control.
+2. Measure [automatic recovery](#8-recover-automatically) on unattended runs. Keep [host isolation](#7c-isolate-the-host) separate from trusted-task trials.
 3. Pursue goals [4](#4-keep-notes), [5](#5-learn-skills-safely) and [6](#6-let-skills-call-skills) only if overnight runs show they are needed.
 
 ### 1. Measure real tasks
@@ -99,7 +99,7 @@ The dispatch records for `fix-flappsy-bugs-001` and `vision-001` show exit 0 but
 
 - The user supplies the check and the limits on steps and elapsed time (`--max-steps` and `--max-seconds`). The model cannot change them.
 - After each attempt, Foo runs the check and returns any failure to the model. All attempts and checks share one budget.
-- A tool mistake, such as an `edit_file` snippet that does not match, is retryable. A denied shell approval, a dismissed or unavailable `ask`, or a provider error blocks the run.
+- A tool mistake, such as an `edit_file` snippet that does not match, is retryable. A denied shell approval, a dismissed or unavailable `ask`, or an unrecovered provider error blocks the run.
 - Report whether the check passed, the budget ran out, or something blocked the run. A blocked run names the missing permission or failed operation.
 
 The local check guides the next attempt. The model can edit files that the check depends on, so [goal 7b](#7b-prove-the-delivered-commit) verifies the committed result independently.
@@ -172,13 +172,7 @@ outside the allowed directories are refused or blocked.
 
 ### 8. Recover automatically
 
-`/resume` answers an unfinished turn when the user types it. Automatic recovery answers it without the command once the cause is gone.
-
-- A provider error, a stalled round, or a crash leaves the transcript on an unfinished turn ([Agent loop](agent-loop.md#unfinished-turns)). The resume operation exists; what is missing is running it without a typed command.
-- Retry while the turn is unfinished, with a wait between attempts and a limit on attempts and elapsed time. A retry sends the transcript as it stands, exactly as `/resume` does: no second user message and the interrupted request's task list.
-- Decide where the retry runs, at the next launch or while the program is idle, and whether it needs the user's consent. A turn the user stopped, a dismissed `ask`, and a finished turn are not retried; `/resume` still answers a stopped turn by hand.
-- Decide how repeated failures report themselves without flooding the console, the activity log, or the phone. A provider error blocks a `--until` run today ([goal 2](#2-run-until-a-check-passes)); decide whether recovery changes that.
-- `/resume` stays the manual path, including for a conversation resumed in a later launch.
+During an active turn, Foo [retries temporary provider failures](agent-loop.md#automatic-recovery) with bounded backoff. It retains completed tool results, the task list and the original user message. Checked runs keep their step and time budgets. An explicit stop cancels recovery. After a process restart, the user chooses whether to continue with `/resume`.
 
 **Done when** a round that failed against a stopped model server finishes on its own after that server returns, with no typed command and no duplicate user message.
 
@@ -208,6 +202,6 @@ outside the allowed directories are refused or blocked.
 | 5. Learn skills safely | Not started |
 | 6. Let skills call skills | Not started |
 | 7a. Separate the working directory | Complete for trusted tasks. The [supervisor](supervisor.md) tests cover retries, a private Git commit and preservation of the original checkout. |
-| 7b. Prove the delivered commit | Implemented in the [supervisor](supervisor.md). A scripted provider added a CLI flag, tests and documentation in a temporary Foo AI repository. Clean verification and replay passed. The missing-file control failed as required. A live overnight trial remains. |
+| 7b. Prove the delivered commit | Implemented in the [supervisor](supervisor.md). A scripted provider added a CLI flag, tests and documentation in a temporary Foo AI repository. Clean verification and replay passed. The missing-file control failed as required. The live version alias trial delivered `65dc6a2` from `6435d83` and passed independent acceptance in `run-version-alias-001`. |
 | 7c. Isolate the host | Deferred. The working directory does not restrict host file or network access. |
-| 8. Recover automatically | In progress. The manual path shipped as `/resume`, which answers an unfinished turn ([Agent loop](agent-loop.md#unfinished-turns)). Retrying without a typed command is not started. |
+| 8. Recover automatically | Complete for active turns. The CLI integration test starts with a closed local model endpoint. After the listener starts, `--until` finishes with one saved user message and no manual command. The desktop Stop test cancels backoff. |

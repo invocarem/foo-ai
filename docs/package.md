@@ -18,6 +18,7 @@ foo_ai/cli.py           # arguments, printing, prompts, process exit codes
 foo_ai/terminal.py      # the interactive tab title and bottom row
 foo_ai/agent.py         # the step loop
 foo_ai/client.py        # HTTP, SSE, stored assistant messages
+foo_ai/recovery.py      # bounded provider retries and DSML handling
 foo_ai/config.py        # providers and MCP tables
 foo_ai/context.py       # compress, summary, and discard
 foo_ai/session.py       # .foo-ai/session.jsonl

@@ -16,6 +16,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+from foo_ai import recovery
 from foo_ai.config import valid_channel_token
 from foo_ai.notify import https_context
 
@@ -719,6 +720,15 @@ class TranscriptSink:
 
     def todos(self, items: list) -> None:
         self._inner.todos(items)
+
+    def checkpoint(self):
+        return len(self._parts)
+
+    def rewind(self, mark):
+        del self._parts[mark:]
+
+    def wait_retry(self, delay):
+        recovery.wait(self._inner, delay)
 
     def take_output(self) -> str:
         text = "".join(self._parts).strip()

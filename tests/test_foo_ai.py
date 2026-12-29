@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import base64
+import errno
+import http.client
 import io
 import json
 import os
 import select
 import signal
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -16,6 +19,7 @@ import threading
 import time
 import tomllib
 import unittest
+import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
@@ -27,7 +31,9 @@ from foo_ai import __version__
 from foo_ai.runner import run_until
 from foo_ai.agent import Agent, _context_length_error
 from foo_ai.cli import Confirmer, build_parser, main
+from foo_ai.channel_client import TranscriptSink
 from foo_ai.client import (
+    TemporaryProviderError,
     ChatError,
     Client,
     Completion,
@@ -61,6 +67,7 @@ from foo_ai.notify import Notifier, NotifyError
 from foo_ai.prompt import SYSTEM_PROMPT
 from foo_ai.session import Session, SessionSaveError
 from foo_ai.skill import (
+    ChildSink,
     RestrictedToolbox,
     command_allowed,
     load_skills,
@@ -2673,6 +2680,67 @@ class ContextTests(unittest.TestCase):
             self.assertEqual(stored[1]["content"], "Earlier conversation, summarized:\nsummary")
             self.assertEqual(stored[-1]["content"], "done")
 
+    def test_summary_retries_temporary_failures(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory).resolve()
+            session = Session(workspace)
+            session.add_user("x" * 40000)
+            session.add_assistant("ok", "", [])
+            session.save()
+            sink = Sink()
+            client = ScriptedClient(
+                [TemporaryProviderError("offline"), answer("summary"), answer("done")]
+            )
+            provider = Provider("home", "http://127.0.0.1:9/v1", "test", 10_000, "", {})
+            agent = Agent(
+                provider=provider,
+                session=session,
+                toolbox=Toolbox(workspace, confirm=lambda command: True, decisions=session.decisions),
+                client=client,
+                sink=sink,
+                max_steps=4,
+            )
+            with mock.patch("foo_ai.recovery.sleep") as wait:
+                self.assertEqual(agent.ask("latest"), "done")
+            self.assertEqual([call.args[0] for call in wait.call_args_list], [1])
+            self.assertTrue(
+                any("Connection interrupted. Retrying this request in 1s" in line for line in sink.statuses)
+            )
+            self.assertTrue(any("Provider recovered." in line for line in sink.statuses))
+            self.assertEqual(len(client.seen), 3)
+            self.assertEqual(session.messages[1]["content"], "Earlier conversation, summarized:\nsummary")
+
+    @unittest.skipUnless(os.name == "posix", "requires interval timers")
+    def test_summary_retry_spends_a_checked_run_step(self):
+        for steps, calls, failure in [(2, 3, None), (1, 1, "Budget exhausted (--max-steps)")]:
+            with self.subTest(steps=steps), tempfile.TemporaryDirectory() as directory:
+                workspace = Path(directory).resolve()
+                session = Session(workspace)
+                session.add_user("x" * 40000)
+                session.add_assistant("ok", "", [])
+                session.save()
+                sink = Sink()
+                client = ScriptedClient(
+                    [TemporaryProviderError("offline"), answer("summary"), answer("done")]
+                )
+                provider = Provider("home", "http://127.0.0.1:9/v1", "test", 10_000, "", {})
+                agent = Agent(
+                    provider=provider,
+                    session=session,
+                    toolbox=Toolbox(workspace, confirm=lambda command: True, decisions=session.decisions),
+                    client=client,
+                    sink=sink,
+                    max_steps=steps,
+                )
+                with mock.patch("foo_ai.recovery.sleep"):
+                    if failure is None:
+                        run_until(agent, "latest", "true", 5)
+                    else:
+                        with self.assertRaises(ChatError) as caught:
+                            run_until(agent, "latest", "true", 5)
+                        self.assertEqual(str(caught.exception), failure)
+                self.assertEqual(len(client.seen), calls)
+
     def test_agent_retries_once_after_a_context_length_error(self):
         with tempfile.TemporaryDirectory() as directory:
             workspace = Path(directory).resolve()
@@ -2710,7 +2778,7 @@ class ContextTests(unittest.TestCase):
             session.add_assistant("old", "", [])
             session.save()
             sink = Sink()
-            client = ScriptedClient([ChatError("HTTP 500 from http://x: boom")])
+            client = ScriptedClient([ChatError("HTTP 400 from http://x: bad request")])
             provider = Provider("home", "http://127.0.0.1:9/v1", "test", 10_000, "", {})
             agent = Agent(
                 provider=provider,
@@ -3065,6 +3133,150 @@ class AgentTests(unittest.TestCase):
         self.assertTrue(client.seen[0]["tools"])
         self.assertIn("1|hello", sink.results[0][1])
         self.assertTrue(any("context " in line for line in sink.statuses))
+
+    def test_transient_http_failures_honor_retry_after_and_keep_body(self):
+        agent, _, sink, _, _ = self._agent([])
+        agent.client = Client(agent.provider)
+        url = agent.provider.base_url
+        response = io.BytesIO(b'{"choices":[{"message":{"content":"done"}}]}')
+        response.headers = {"Content-Type": "application/json"}
+        replies = [
+            urllib.error.HTTPError(url, 429, "busy", {"Retry-After": "3"}, io.BytesIO()),
+            urllib.error.HTTPError(url, 503, "busy", {}, io.BytesIO()),
+            response,
+        ]
+        with mock.patch("urllib.request.urlopen", side_effect=replies) as send, mock.patch(
+            "foo_ai.recovery.sleep"
+        ) as wait:
+            self.assertEqual(agent.ask("go"), "done")
+        self.assertEqual(wait.call_args_list, [mock.call(3), mock.call(2)])
+        self.assertEqual(len({call.args[0].data for call in send.call_args_list}), 1)
+        self.assertIn("HTTP 429", sink.statuses[0])
+
+    def test_retry_after_cannot_extend_recovery_window(self):
+        agent, _, _, client, _ = self._agent([TemporaryProviderError("busy", 120)])
+        with mock.patch("foo_ai.recovery.sleep") as wait:
+            with self.assertRaisesRegex(ChatError, "busy"):
+                agent.ask("go")
+        wait.assert_not_called()
+        self.assertEqual(len(client.seen), 1)
+
+    def test_interrupt_while_waiting_leaves_turn_for_manual_resume(self):
+        agent, _, _, client, _ = self._agent([TemporaryProviderError("offline"), answer("ok")])
+        with mock.patch("foo_ai.recovery.sleep", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                agent.ask("go")
+        self.assertTrue(agent.pending())
+        self.assertEqual(len(client.seen), 1)
+        self.assertEqual(agent.resume(), "ok")
+
+    def test_recovery_preserves_tools_todos_and_exact_request(self):
+        todos = [{"content": "check", "status": "completed"}]
+        agent, session, sink, client, _ = self._agent([
+            tool_call("todo_write", json.dumps({"todos": todos})),
+            TemporaryProviderError("offline"), TemporaryProviderError("busy", 5), answer("ok"),
+        ])
+        with mock.patch("foo_ai.recovery.sleep") as wait:
+            self.assertEqual(agent.ask("work"), "ok")
+        self.assertEqual(wait.call_args_list, [mock.call(1), mock.call(5)])
+        self.assertEqual(client.seen[1]["messages"], client.seen[3]["messages"])
+        self.assertEqual(agent.toolbox.todos, todos)
+        self.assertEqual(len(sink.results), 1)
+        self.assertEqual(len(sink.statuses), 2)
+        self.assertEqual([m["role"] for m in session.messages],
+                         ["system", "user", "assistant", "tool", "assistant"])
+
+    def test_recovery_limits_and_manual_resume(self):
+        agent, _, sink, client, _ = self._agent([TemporaryProviderError("offline")] * 6 + [answer("ok")])
+        with mock.patch("foo_ai.recovery.sleep") as wait:
+            with self.assertRaisesRegex(ChatError, "offline"):
+                agent.ask("work")
+        self.assertEqual(wait.call_count, 5)
+        self.assertEqual(len(sink.statuses), 1)
+        self.assertTrue(agent.pending())
+        self.assertEqual(agent.resume(), "ok")
+        self.assertEqual(client.seen[0]["messages"], client.seen[-1]["messages"])
+
+    def test_recovery_window_includes_delayed_wakeup(self):
+        agent, _, _, client, _ = self._agent([TemporaryProviderError("offline"), answer("unused")])
+        with mock.patch("foo_ai.recovery.sleep"), mock.patch("foo_ai.recovery.monotonic", side_effect=[0, 0, 61]):
+            with self.assertRaisesRegex(ChatError, "offline"):
+                agent.ask("work")
+        self.assertEqual(len(client.seen), 1)
+
+    def test_unsupported_retry_after_leaves_the_error_for_manual_handling(self):
+        for header in ("Wed, 21 Oct 2015 07:28:00 GMT", "0.5", "1000000000"):
+            with self.subTest(header=header):
+                agent, _, _, _, _ = self._agent([])
+                agent.client = Client(agent.provider)
+                url = agent.provider.base_url
+                error = urllib.error.HTTPError(url, 503, "busy", {"Retry-After": header}, io.BytesIO())
+                with mock.patch("urllib.request.urlopen", side_effect=[error]) as send, mock.patch(
+                    "foo_ai.recovery.sleep"
+                ) as wait:
+                    with self.assertRaises(ChatError) as caught:
+                        agent.ask("go")
+                self.assertNotIsInstance(caught.exception, TemporaryProviderError)
+                self.assertIn("HTTP 503", str(caught.exception))
+                self.assertEqual(len(send.call_args_list), 1)
+                wait.assert_not_called()
+
+    def test_responses_stream_without_a_terminal_event_is_retried(self):
+        responses = []
+        for events in (
+            [{"type": "response.output_text.delta", "delta": "Half"}],
+            [
+                {"type": "response.output_text.delta", "delta": "Done."},
+                {
+                    "type": "response.completed",
+                    "response": {
+                        "output": [
+                            {
+                                "type": "message",
+                                "role": "assistant",
+                                "content": [{"type": "output_text", "text": "Done."}],
+                            }
+                        ]
+                    },
+                },
+            ],
+        ):
+            body = "".join(f"data: {json.dumps(event)}\n\n" for event in events)
+            response = io.BytesIO(body.encode("utf-8"))
+            response.headers = {"Content-Type": "text/event-stream"}
+            responses.append(response)
+        provider = Provider("openai", "http://127.0.0.1:9/v1", "m", 1_000_000, "", {}, "responses")
+        agent, session, sink, _, _ = self._agent([])
+        agent.provider = provider
+        agent.client = Client(provider)
+        with mock.patch.object(agent.client, "_open", side_effect=responses) as opened, mock.patch(
+            "foo_ai.recovery.sleep"
+        ) as wait:
+            self.assertEqual(agent.ask("work"), "Done.")
+        self.assertEqual(opened.call_count, 2)
+        self.assertEqual([call.args[0] for call in wait.call_args_list], [1])
+        self.assertEqual(len(sink.statuses), 2)
+        self.assertEqual(session.messages[-1]["content"], "Done.")
+        self.assertNotIn("Half", json.dumps(session.messages))
+
+    def test_incomplete_stream_never_dispatches_a_partial_tool_call(self):
+        agent, session, sink, _, _ = self._agent([])
+        agent.client = Client(agent.provider)
+        agent.sink = TranscriptSink(sink)
+        fragment = {"content": "partial", "tool_calls": tool_call("shell", '{"command":"echo x"}').tool_calls}
+        responses = []
+        for delta, end in [(fragment, b""), ({"content": "done"}, b"data: [DONE]\n\n")]:
+            raw = "data: " + json.dumps({"choices": [{"delta": delta}]}) + "\n\n"
+            response = io.BytesIO(raw.encode() + end)
+            response.headers = {"Content-Type": "text/event-stream"}
+            responses.append(response)
+        with mock.patch.object(agent.client, "_open", side_effect=responses), mock.patch(
+            "foo_ai.recovery.sleep"
+        ):
+            self.assertEqual(agent.ask("work"), "done")
+        self.assertEqual(agent.sink.take_output(), "done")
+        self.assertEqual(sink.results, [])
+        self.assertNotIn("partial", str(session.messages))
 
     def test_dsml_retries_without_replaying_or_executing_text(self):
         markup = '<｜DSML｜ calls>\n<｜DSML｜ invoke name="read">\n</｜DSML｜ invoke>\n</｜DSML｜ calls>'
@@ -3684,6 +3896,62 @@ class ClientTests(unittest.TestCase):
                 Client(provider).complete([{"role": "user", "content": "hi"}], None, None)
         self.assertIn("cannot reach ", str(caught.exception))
         self.assertIn("reset", str(caught.exception))
+
+    def test_connection_errors_classify_temporary_failures(self):
+        provider = Provider("home", "http://127.0.0.1:9/v1", "m", 1_000_000, "", {})
+        client = Client(provider)
+        cases = [
+            (ConnectionRefusedError(111, "refused"), True),
+            (TimeoutError("timed out"), True),
+            (OSError(errno.ENETUNREACH, "network unreachable"), True),
+            (socket.gaierror(socket.EAI_AGAIN, "try again"), True),
+            (http.client.IncompleteRead(b"data: {}\n"), True),
+            (ssl.SSLEOFError(8, "EOF occurred"), True),
+            (socket.gaierror(socket.EAI_NONAME, "name or service not known"), False),
+            (ssl.SSLCertVerificationError(1, "certificate verify failed"), False),
+            (ssl.SSLError(1, "wrong version number"), False),
+        ]
+        for reason, temporary in cases:
+            with self.subTest(reason=reason):
+                wrapped = urllib.error.URLError(reason)
+                with mock.patch("urllib.request.urlopen", side_effect=wrapped):
+                    with self.assertRaises(ChatError) as caught:
+                        client.complete([{"role": "user", "content": "hi"}], None, None)
+                self.assertEqual(
+                    isinstance(caught.exception, TemporaryProviderError), temporary
+                )
+                self.assertTrue(
+                    str(caught.exception).startswith(
+                        "cannot reach http://127.0.0.1:9/v1/chat/completions: "
+                    )
+                )
+        with mock.patch("urllib.request.urlopen", side_effect=TimeoutError("timed out")):
+            with self.assertRaises(TemporaryProviderError):
+                client.complete([{"role": "user", "content": "hi"}], None, None)
+
+    def test_incomplete_stream_read_is_a_temporary_failure(self):
+        class Cut(io.BytesIO):
+            def readline(self, *args):
+                raise http.client.IncompleteRead(b"data: {}\n")
+
+        response = Cut()
+        response.headers = {"Content-Type": "text/event-stream"}
+        client = Client(Provider("home", "http://127.0.0.1:9/v1", "m", 1_000_000, "", {}))
+        with mock.patch.object(client, "_open", return_value=response):
+            with self.assertRaises(TemporaryProviderError) as caught:
+                client.complete([{"role": "user", "content": "hi"}], None, None)
+        self.assertIn("cannot reach http://127.0.0.1:9/v1/chat/completions: ", str(caught.exception))
+
+    def test_empty_stream_is_a_temporary_failure(self):
+        response = io.BytesIO(b"")
+        response.headers = {"Content-Type": "text/event-stream"}
+        client = Client(Provider("home", "http://127.0.0.1:9/v1", "m", 1_000_000, "", {}))
+        with mock.patch.object(client, "_open", return_value=response):
+            with self.assertRaises(TemporaryProviderError) as caught:
+                client.complete([{"role": "user", "content": "hi"}], None, None)
+        self.assertEqual(
+            str(caught.exception), "server closed the stream without a completed response"
+        )
 
     def test_responses_sends_effort_with_tools_and_replays_output(self):
         def reply(body, requests):
@@ -5391,10 +5659,59 @@ class CliIntegrationTests(unittest.TestCase):
         self.assertNotIn("Interrupted.", result.stdout)
         self.assertLess(elapsed, 40)
 
+    @unittest.skipUnless(os.name == "posix", "uses select on a pipe")
+    def test_stopped_server_returns_during_an_unattended_request(self):
+        received = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                received.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"choices":[{"message":{"content":"back online"}}]}')
+
+            def log_message(self, *args):
+                pass
+
+        with tempfile.TemporaryDirectory() as directory, ThreadingHTTPServer(
+            ("127.0.0.1", 0), Handler, bind_and_activate=False
+        ) as server:
+            # Reserve a port with no listener until the CLI reports a real refusal.
+            server.server_bind()
+            url = f"http://127.0.0.1:{server.server_port}/v1"
+            with subprocess.Popen(
+                [sys.executable, "-B", "-m", "foo_ai", "--until", "true", "--max-steps", "3",
+                 "--max-seconds", "12", "work"], cwd=directory,
+                env=clean_env({"FOO_AI_BASE_URL": url}), stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            ) as child:
+                try:
+                    errors = b""
+                    while b"Retrying" not in errors:
+                        self.assertTrue(select.select([child.stderr], [], [], 5)[0])
+                        part = os.read(child.stderr.fileno(), 4096)
+                        self.assertTrue(part, errors)
+                        errors += part
+                    server.server_activate()
+                    server.timeout = 6
+                    server.handle_request()
+                    stdout, stderr = child.communicate(timeout=8)
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+            self.assertEqual(child.returncode, 0, stderr)
+            self.assertIn(b"back online", stdout)
+            self.assertIn(b"Check passed", stdout)
+            self.assertIn(b"Provider recovered.", stderr)
+            self.assertEqual(len(received), 1)
+            rows = (Path(directory) / ".foo-ai/session.jsonl").read_text().splitlines()
+            self.assertEqual([json.loads(row)["role"] for row in rows], ["system", "user", "assistant"])
+
     def test_resume_answers_the_message_a_failed_round_left_behind(self):
         def reply(body, requests):
             if len(requests) == 1:
-                return 500, "text/plain", "the server was stopped"
+                return 401, "text/plain", "authorization required"
             return 200, "text/event-stream", sse(
                 json.dumps({"choices": [{"delta": {"content": "Hi again."}}]})
             )
@@ -5419,7 +5736,7 @@ class CliIntegrationTests(unittest.TestCase):
                 .splitlines()
             ]
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("HTTP 500", result.stderr)
+        self.assertIn("HTTP 401", result.stderr)
         self.assertIn("Hi again.\n", result.stdout)
         self.assertIn("Workspace ", result.stdout)
         resumed = server.requests[1]["body"]["messages"]
@@ -6018,6 +6335,40 @@ class SkillTests(unittest.TestCase):
             "Skills:\n- explore (subagent): Investigate repository structure or behavior in a read-only subagent.\n- review (subagent):",
             session.messages[0]["content"],
         )
+
+    def test_subagent_retries_temporary_failures_through_the_parent(self):
+        agent, _, sink, client, _ = self._agent(
+            [
+                tool_call("run_skill", json.dumps({"name": "review", "arguments": "focus"})),
+                TemporaryProviderError("offline"),
+                answer("verdict"),
+                answer("done"),
+            ]
+        )
+        with mock.patch("foo_ai.recovery.sleep") as wait:
+            self.assertEqual(agent.ask("please"), "done")
+        self.assertEqual([call.args[0] for call in wait.call_args_list], [1])
+        self.assertEqual(len(client.seen), 4)
+        self.assertIn(
+            "\n[review] Connection interrupted. Retrying this request in 1s with backoff.",
+            "".join(sink.statuses),
+        )
+        self.assertIn("[review] Provider recovered.", "".join(sink.statuses))
+        self.assertEqual(sink.results[0][1], "verdict")
+
+    def test_sink_retry_waits_delegate_and_fall_back_to_recovery(self):
+        delays = []
+
+        class Waiter:
+            def wait_retry(self, delay):
+                delays.append(delay)
+
+        TranscriptSink(ChildSink(Waiter(), "review", False)).wait_retry(3)
+        self.assertEqual(delays, [3])
+        with mock.patch("foo_ai.recovery.sleep") as sleep:
+            TranscriptSink(Sink()).wait_retry(4)
+            ChildSink(None, "review", False).wait_retry(5)
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [4, 5])
 
     def test_inline_unknown_and_required_arguments(self):
         self._write_skill(

@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from foo_ai.client import Completion
+from foo_ai.client import Completion, TemporaryProviderError
 from foo_ai.supervisor import __main__ as supervisor
 
 
@@ -110,6 +110,14 @@ class SupervisorTests(unittest.TestCase):
         self.assertEqual(self.git("rev-parse", "HEAD"), self.base)
         self.assertEqual(self.git("branch", "--format=%(refname:short)"), "main")
         return run, log, complete.call_count
+
+    def test_provider_recovery_consumes_the_shared_call_budget(self):
+        with patch("foo_ai.recovery.sleep") as wait:
+            run, log, count = self.run_task("true", [TemporaryProviderError("offline")] * 4, 1)
+        self.assertEqual(count, 4)
+        self.assertEqual(wait.call_count, 3)
+        self.assertIn("Budget exhausted (--max-steps)", log)
+        self.assertFalse(json.loads((run / "run.json").read_text())["tested"])
 
     def test_private_workspace_shell_and_check(self):
         command = """

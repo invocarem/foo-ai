@@ -19,7 +19,7 @@ Truncation markers use the single character `…` (U+2026), not three periods.
 | [Session](session.md) | The transcript file, resume, reset, and message shapes |
 | [Provider](provider.md) | Provider selection, the HTTP request, streaming, and the usage line |
 
-Python 3.11 or newer. The running program has no third-party dependencies. Parse TOML with the standard-library `tomllib` module. Do not add a retry of a failed model call, parallel tool execution, or a special case for any one MCP server. The one added tool is `run_skill`, specified in [Skills](skills.md). A new playbook is a skill file, not a new tool.
+Python 3.11 or newer. The running program has no third-party dependencies. Parse TOML with the standard-library `tomllib` module. Follow the [automatic recovery rules](agent-loop.md#automatic-recovery) for temporary provider failures. Keep tool execution sequential and avoid special cases for individual MCP servers. The one added tool is `run_skill`, specified in [Skills](skills.md). A new playbook is a skill file, not a new tool.
 
 [GUI](gui.md) is an addition beside that fixed behavior, not part of it. `python -m foo_ai.gui` serves one HTML document on the loopback interface and drives the same agent, with the same transcript file and the same tools. The CLI's flags, printed text, and exit codes are unchanged.
 

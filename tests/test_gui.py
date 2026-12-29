@@ -25,7 +25,7 @@ from unittest import mock
 from foo_ai import __version__
 from foo_ai.channel import ChannelServer, Clients, CommandQueue
 from foo_ai.channel_client import ChannelClient, ChannelError
-from foo_ai.client import ChatError, Client, Completion
+from foo_ai.client import ChatError, Client, Completion, TemporaryProviderError
 from foo_ai.config import (
     ConfigError,
     Provider,
@@ -764,6 +764,35 @@ class GuiServerTests(unittest.TestCase):
         self.assertEqual(get_json(self.base, "/api/history")["messages"], [])
         archived = list((self.workspace / ".foo-ai").glob("session-*.jsonl"))
         self.assertEqual(len(archived), 1)
+
+    def test_stop_cancels_provider_backoff(self):
+        self.client.rounds = [TemporaryProviderError("offline", 30), answer("unused")]
+        request(self.base, "/api/ask", {"text": "work"})
+        poll(self.base, lambda seen: any("Retrying" in e.get("text", "") for e in seen))
+        self.assertEqual(self.hub.cancel(), {"ok": True})
+        self.assertEqual(self.hub.wait(3), "idle")
+        self.assertEqual(len(self.client.seen), 1)
+        self.assertTrue(self.hub.agent.pending())
+
+    def test_provider_recovery_finishes_the_turn(self):
+        self.client.rounds = [TemporaryProviderError("offline"), answer("back online")]
+        request(self.base, "/api/ask", {"text": "work"})
+        data, events = poll(self.base, finished)
+        self.assertEqual(data["status"], "idle")
+        texts = [event.get("text", "") for event in events]
+        self.assertIn("Connection interrupted. Retrying this request in 1s with backoff.", texts)
+        self.assertIn("Provider recovered.", texts)
+        content = "".join(event["text"] for event in events if event["kind"] == "content")
+        self.assertEqual(content, "back online")
+        self.assertEqual(len(self.client.seen), 2)
+        self.assertEqual(
+            [message["role"] for message in self.client.seen[1]["messages"]],
+            ["system", "user"],
+        )
+        self.assertFalse(self.hub.agent.pending())
+        history = get_json(self.base, "/api/history")["messages"]
+        self.assertEqual(history[-1]["role"], "assistant")
+        self.assertEqual(history[-1]["text"], "back online")
 
     def test_resume_answers_the_unfinished_turn(self):
         self.client.rounds = [

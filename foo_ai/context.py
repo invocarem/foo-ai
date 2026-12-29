@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from foo_ai.client import ChatError
+from foo_ai.client import ChatError, TemporaryProviderError
 from foo_ai.prompt import SUMMARY_PROMPT
 from foo_ai.runner import active_run
+from foo_ai.recovery import recover
 from foo_ai.usage import parse_usage
 
 _PRUNED = "[... tool result middle pruned ...]"
@@ -12,6 +13,27 @@ _DISCARD = "Earlier turns were removed to fit the context window."
 _SUMMARY_LEAD = "Earlier conversation, summarized:\n"
 _TRUNCATED = "\n…[summary truncated]"
 TODO_NUDGE_PREFIX = "[todo] Your task list still has open items."
+
+
+_CONTEXT_ERROR_HINTS = (
+    "context_length_exceeded",
+    "maximum context length",
+    "context length exceeded",
+    "exceeds the context length",
+    "exceeds the context window",
+    "context window exceeded",
+    "prompt is too long",
+    "too many tokens in the prompt",
+)
+
+
+def _context_length_error(exc: ChatError) -> bool:
+    if isinstance(exc, TemporaryProviderError):
+        return False
+    text = str(exc).lower()
+    if text.startswith("http 429") or "rate limit" in text:
+        return False
+    return any(hint in text for hint in _CONTEXT_ERROR_HINTS)
 
 
 def transcript_chars(messages: list[dict]) -> int:
@@ -118,7 +140,7 @@ class Context:
             {"role": "user", "content": _summary_source(prefix, self._summary_limit(window))},
         ]
         try:
-            reply = client.complete(summary_messages, None, None)
+            reply = recover(lambda: client.complete(summary_messages, None, None), sink)
         except ChatError as exc:
             if active_run.get() is not None:
                 raise

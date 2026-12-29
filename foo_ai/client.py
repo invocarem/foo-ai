@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import copy
+import errno
 import http.client
 import json
+import socket
+import ssl
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field, replace
@@ -14,6 +17,28 @@ from foo_ai.config import Provider, completions_url, responses_url
 
 class ChatError(Exception):
     """The provider rejected the call or the stream could not be read."""
+
+
+class TemporaryProviderError(ChatError):
+    """The same request may succeed once the provider is available."""
+
+    def __init__(self, message, retry_after=0):
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+def _connection_error(url, reason):
+    transient = isinstance(
+        reason, (ConnectionError, TimeoutError, http.client.IncompleteRead, ssl.SSLEOFError)
+    )
+    if isinstance(reason, socket.gaierror):
+        transient = reason.errno == socket.EAI_AGAIN
+    elif isinstance(reason, OSError) and reason.errno in (
+        errno.ENETDOWN, errno.ENETUNREACH, errno.EHOSTUNREACH,
+    ):
+        transient = True
+    error = TemporaryProviderError if transient else ChatError
+    return error(f"cannot reach {url}: {reason}")
 
 
 @dataclass
@@ -59,7 +84,7 @@ class Client:
             else:
                 completion = _read_sse(response, sink)
         except (OSError, http.client.HTTPException) as exc:
-            raise ChatError(f"cannot reach {url}: {exc}") from None
+            raise _connection_error(url, exc) from None
         finally:
             response.close()
         if json_body:
@@ -78,13 +103,27 @@ class Client:
         try:
             return urllib.request.urlopen(request, timeout=self.timeout)
         except urllib.error.HTTPError as exc:
-            raw = exc.read()
-            text = raw.decode("utf-8", "replace")[:2000]
-            raise ChatError(f"HTTP {exc.code} from {url}: {text}") from None
+            try:
+                text = exc.read(8000).decode("utf-8", "replace")[:2000]
+            except (OSError, http.client.HTTPException):
+                text = str(exc.reason)
+            finally:
+                exc.close()
+            message = f"HTTP {exc.code} from {url}: {text}"
+            if exc.code in (408, 429, 500, 502, 503, 504):
+                wait = (exc.headers or {}).get("Retry-After", "").strip()
+                if not wait:
+                    raise TemporaryProviderError(message) from None
+                # A whole number of seconds sets a minimum wait. An HTTP-date, a
+                # fraction, or a number too large for any recovery window is
+                # unsupported and leaves the error for manual handling.
+                if wait.isascii() and wait.isdecimal() and len(wait) <= 9:
+                    raise TemporaryProviderError(message, int(wait)) from None
+            raise ChatError(message) from None
         except urllib.error.URLError as exc:
-            raise ChatError(f"cannot reach {url}: {exc.reason}") from None
+            raise _connection_error(url, exc.reason) from None
         except OSError as exc:
-            raise ChatError(f"cannot reach {url}: {exc}") from None
+            raise _connection_error(url, exc) from None
 
 
 def _completion_from_json(text: str) -> Completion:
@@ -178,6 +217,7 @@ def _read_sse(response, sink) -> Completion:
     usage = None
     raw_lines: list[str] = []
     saw_data = False
+    finished = False
 
     while True:
         raw = response.readline()
@@ -192,6 +232,7 @@ def _read_sse(response, sink) -> Completion:
         saw_data = True
         payload = line[5:].strip()
         if payload == "[DONE]":
+            finished = True
             break
         try:
             event = json.loads(payload)
@@ -206,6 +247,8 @@ def _read_sse(response, sink) -> Completion:
         choices = event.get("choices")
         if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
             continue
+        if choices[0].get("finish_reason"):
+            finished = True
         delta = choices[0].get("delta")
         if not isinstance(delta, dict):
             continue
@@ -234,6 +277,9 @@ def _read_sse(response, sink) -> Completion:
         completion = _completion_from_body(body, blob)
         _replay(completion, sink)
         return completion
+
+    if not finished:
+        raise TemporaryProviderError("server closed the stream without a completed response")
 
     tool_calls = []
     for position, index in enumerate(order):
@@ -735,7 +781,7 @@ def _read_responses_sse(response, sink) -> Completion:
         return completion
 
     if not saw_terminal:
-        raise ChatError("server closed the stream without a completed response")
+        raise TemporaryProviderError("server closed the stream without a completed response")
 
     if isinstance(final_output, list):
         items = final_output
