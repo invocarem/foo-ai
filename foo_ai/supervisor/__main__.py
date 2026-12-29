@@ -5,6 +5,7 @@ from contextlib import redirect_stderr, redirect_stdout
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import sys
@@ -34,14 +35,43 @@ def git(directory, *args):
     return result.stdout.strip()
 
 
-def prepare(repo, runs):
+_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
+
+
+def new_run(runs, name=None, prefix="run-"):
+    """Create the run directory, ``<prefix><name>-001`` when a name is given.
+
+    Without a name the directory keeps a random suffix. The number is one
+    above the highest numbered sibling for the same name, and ``mkdir``
+    settles a race between two launches of that name.
+    """
+    if name is None:
+        runs.mkdir(parents=True, exist_ok=True)
+        return Path(tempfile.mkdtemp(prefix=prefix, dir=runs))
+    if not _NAME.fullmatch(name):
+        raise ValueError(f"task name {name!r} must be a short slug such as foo-from-docs")
+    runs.mkdir(parents=True, exist_ok=True)
+    sibling = re.compile(rf"{re.escape(prefix)}{re.escape(name)}-(\d+)\Z")
+    highest = max((int(match.group(1)) for entry in runs.iterdir()
+                   if (match := sibling.fullmatch(entry.name))), default=0)
+    number = highest + 1
+    while True:
+        path = runs / f"{prefix}{name}-{number:03d}"
+        try:
+            path.mkdir()
+        except FileExistsError:
+            number += 1
+        else:
+            return path
+
+
+def prepare(repo, runs, name=None):
     root = Path(git(repo, "rev-parse", "--show-toplevel")).resolve()
     if runs.is_relative_to(root):
         raise ValueError("runs directory must be outside the source checkout")
     base = git(root, "rev-parse", "--verify", "HEAD^{commit}")
     object_format = git(root, "rev-parse", "--show-object-format")
-    runs.mkdir(parents=True, exist_ok=True)
-    run = Path(tempfile.mkdtemp(prefix="run-", dir=runs))
+    run = new_run(runs, name)
     branch = "foo/" + run.name
     print(f"Run: {run}\nBase: {base}\nBranch: {branch}", flush=True)
     workspace = run / "workspace"
@@ -172,6 +202,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="python -m foo_ai.supervisor", allow_abbrev=False, epilog=WARNING)
     parser.add_argument("--repo", type=Path, default=Path.cwd())
     parser.add_argument("--runs", type=Path, default=Path.home() / "FooRuns")
+    parser.add_argument("--name", help="task name for the run directory, run-<name>-001")
     parser.add_argument("--task", type=Path, required=True, help="text file containing the goal")
     parser.add_argument("--until", required=True, help="shell check in the private workspace")
     parser.add_argument("--acceptance", type=Path, help="independent shell script or directory with check.sh")
@@ -195,7 +226,7 @@ def main(argv=None):
                    model=provider.model, vision=provider.vision, context_window=provider.context_window,
                    subagents=config.subagents)
         started = time.monotonic()
-        run, metadata = prepare(args.repo.expanduser().resolve(), args.runs.expanduser().resolve())
+        run, metadata = prepare(args.repo.expanduser().resolve(), args.runs.expanduser().resolve(), args.name)
         record = run / "run.json"
         metadata.update({key: value for key, value in job.items() if key != "subagents"},
                         provider=provider.name, status="started", tested=False,

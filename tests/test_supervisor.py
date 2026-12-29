@@ -399,3 +399,35 @@ END
             with self.assertRaises(supervisor.RunStopped):
                 client.complete([], None, None)
         self.assertEqual(complete.call_count, 2)
+
+    def test_task_name_numbers_the_run_directory(self):
+        self.args.extend(["--name", "demo-task"])
+        with patch.object(supervisor.Client, "complete", side_effect=[Completion(content="done")]):
+            self.assertEqual(supervisor.main(self.args + ["--until", "true"]), 0)
+        first = self.runs / "run-demo-task-001"
+        self.assertEqual([path.name for path in self.runs.iterdir()], [first.name])
+        self.assertEqual(supervisor.git(first / "workspace", "branch", "--show-current"),
+                         "foo/run-demo-task-001")
+        (self.runs / "run-demo-task-007").mkdir()
+        with patch.object(supervisor.Client, "complete", side_effect=[Completion(content="done")]):
+            self.assertEqual(supervisor.main(self.args + ["--until", "true"]), 0)
+        self.assertIn("run-demo-task-008", [path.name for path in self.runs.iterdir()])
+
+    def test_task_name_must_be_a_slug(self):
+        for name in ("../escape", "two words", "", "a/b"):
+            with self.subTest(name=name), patch.object(supervisor.Client, "complete") as complete:
+                self.assertEqual(
+                    supervisor.main(self.args + ["--name", name, "--until", "true"]), 1)
+                complete.assert_not_called()
+        self.assertFalse(self.runs.exists() and any(self.runs.iterdir()))
+
+    def test_unnamed_run_keeps_a_random_suffix(self):
+        run, _ = supervisor.prepare(self.repo, self.runs)
+        self.assertTrue(run.name.startswith("run-"))
+        self.assertRegex(run.name, r"^run-[A-Za-z0-9_]+$")
+
+    def test_regrade_prefix_counts_up(self):
+        first = supervisor.new_run(self.runs, "foo-from-docs", prefix="regrade-")
+        second = supervisor.new_run(self.runs, "foo-from-docs", prefix="regrade-")
+        self.assertEqual((first.name, second.name),
+                         ("regrade-foo-from-docs-001", "regrade-foo-from-docs-002"))

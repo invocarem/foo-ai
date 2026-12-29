@@ -17,7 +17,8 @@ filesystem and network access, including during replay.
 ## Start a rebuild
 
 Pick one command. Each uses the configured model and creates a new directory
-under `~/FooRuns`. The supervisor task is the smallest.
+named `run-<task>-NNN` under `~/FooRuns`, counting up with each launch. The
+supervisor task is the smallest.
 
 ```sh
 python3 examples/run.py supervisor-from-docs

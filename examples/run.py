@@ -51,6 +51,7 @@ test -z "$(git status --porcelain)" """
         "commit", "-qm", f"Import {args.task} public fixture")
     options = ["--repo", str(starter), "--task", str(starter / "TASK.md"),
                "--runs", str(args.runs), "--until", local, "--acceptance", str(checks),
+               "--name", str(args.task),
                "--max-steps", str(args.max_steps), "--max-seconds", str(args.max_seconds)]
     if args.launch:
         options += ["--launch", args.launch]
@@ -62,7 +63,7 @@ test -z "$(git status --porcelain)" """
 def replay(args, checks):
     print(verify.WARNING, file=sys.stderr)
     source = args.replay.expanduser().resolve(strict=True)
-    run = Path(tempfile.mkdtemp(prefix="regrade-", dir=args.runs))
+    run = supervisor.new_run(args.runs, args.task, prefix="regrade-")
     print(f"Regrade: {run}", flush=True)
     started = time.monotonic()
     record = dict(source=str(source), seconds=args.max_seconds, tested=False,

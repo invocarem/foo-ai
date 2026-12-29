@@ -84,7 +84,9 @@ on what the approved checks cover.
 The supervisor prints a run directory, the source HEAD commit and a new
 `foo/run-…` branch. The default source is the current repository. Set
 `--runs PATH` to change the parent directory from `~/FooRuns`. It must be
-outside the source checkout.
+outside the source checkout. Give `--name NAME` to name the directory
+`run-NAME-001` and count up for each later launch of that name, such as
+`run-dragonscale-from-docs-001`. Without it the suffix is random.
 
 Each run gets its own private directory.
 
