@@ -24,6 +24,8 @@ Use the [local examples](../examples/README.md) to rebuild the Foo CLI, DragonSc
 You can also regrade a saved submission or try a deliberately broken one
 without contacting a model.
 
+For a first live trial on Foo AI itself, follow [Goal 7b · Give Foo AI the version alias task](supervisor-version-alias.md).
+
 ## Execution
 
 The supervisor calls the existing Foo agent and [checked run](agent-loop.md#checked-one-shot-runs)

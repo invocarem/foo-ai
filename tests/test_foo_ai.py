@@ -3066,6 +3066,96 @@ class AgentTests(unittest.TestCase):
         self.assertIn("1|hello", sink.results[0][1])
         self.assertTrue(any("context " in line for line in sink.statuses))
 
+    def test_dsml_retries_without_replaying_or_executing_text(self):
+        markup = '<｜DSML｜ calls>\n<｜DSML｜ invoke name="read">\n</｜DSML｜ invoke>\n</｜DSML｜ calls>'
+        agent, session, sink, client, _ = self._agent([
+            answer(markup), tool_call("read_file", '{"path":"missing"}'), answer("done"),
+        ])
+        self.assertEqual(agent.ask("check"), "done")
+        self.assertEqual(sink.contents, ["done"])
+        self.assertEqual([name for name, _ in sink.results], ["read_file"])
+        self.assertIn("No tool ran", client.seen[1]["messages"][-1]["content"])
+        self.assertEqual(client.seen[0]["tools"], client.seen[1]["tools"])
+        self.assertNotIn("DSML", str(session.messages))
+        self.assertNotIn("No tool ran", str(session.messages))
+
+    def test_dsml_retry_is_bounded_and_respects_steps(self):
+        markup = '  <｜DSML｜ calls>\n<｜DSML｜ invoke name="shell">'
+        for steps, count in [(1, 1), (3, 3)]:
+            agent, session, sink, client, _ = self._agent([answer(markup)] * count, max_steps=steps)
+            with self.assertRaisesRegex(ChatError, "DSML"):
+                agent.ask("check")
+            self.assertEqual(len(client.seen), count)
+            self.assertEqual(sink.contents, [])
+            self.assertTrue(agent.pending())
+
+    def test_repeated_dsml_does_not_stop_a_turn_with_steps_left(self):
+        markup = '<｜DSML｜ calls>\n<｜DSML｜ invoke name="read">'
+        agent, _, sink, _, _ = self._agent([answer(markup), answer(markup), answer("done")])
+        self.assertEqual(agent.ask("check"), "done")
+        self.assertEqual(sink.contents, ["done"])
+
+    def test_split_dsml_stream_and_normal_angle_brackets(self):
+        def stream(*pieces):
+            body = sse(*(json.dumps({"choices": [{"delta": {"content": p}}]}) for p in pieces))
+            response = io.BytesIO(body)
+            response.headers = {"Content-Type": "text/event-stream"}
+            return response
+
+        agent, _, sink, _, _ = self._agent([])
+        agent.client = Client(agent.provider)
+        replies = [
+            stream("  <", "｜DS", "ML｜ calls>", '<｜DSML｜ invoke name="read">', "</｜DSML｜ calls>"),
+            stream("<", "div>", "ok</div>"),
+        ]
+        with mock.patch.object(agent.client, "_open", side_effect=replies):
+            self.assertEqual(agent.ask("check"), "<div>ok</div>")
+        self.assertEqual(sink.contents, ["<div>", "ok</div>"])
+
+    def test_deepseek_job_rounds_and_dsml_recovery_switch_back_to_streaming(self):
+        agent, session, sink, _, _ = self._agent([])
+        agent.provider.model = "DeepSeek-V4.1-Flash-1214"
+        agent.provider.extra_body = {"stream_options": {"include_usage": True}}
+        agent.client = Client(agent.provider)
+        modes = []
+
+        def reply(url, payload):
+            modes.append(payload["stream"])
+            self.assertEqual("stream_options" in payload, payload["stream"])
+            self.assertNotIn("tool_choice", payload)
+            action = [
+                '{"command":"task","background":true}',
+                '{"command":"other"}',
+                'leak',
+                '{"read":"bg-1"}',
+                '{"id":"bg-1"}',
+                '{"command":"done"}',
+                'finish',
+            ][len(modes) - 1]
+            if action == "leak":
+                message = {"content": '<｜DSML｜ calls>\n<｜DSML｜ invoke name="read">'}
+            elif action == "finish":
+                message = {"content": "done"}
+            else:
+                message = {"tool_calls": tool_call("shell", action).tool_calls}
+            response = io.BytesIO(json.dumps({"choices": [{"message": message}]}).encode())
+            response.headers = {"Content-Type": "application/json"}
+            return response
+
+        with mock.patch.object(agent.client, "_open", side_effect=reply), \
+                mock.patch.object(agent.toolbox, "run", return_value="ok") as run:
+            self.assertEqual(agent.ask("test"), "done")
+        self.assertEqual(modes, [True, False, True, False, False, False, True])
+        self.assertEqual(run.call_count, 5)
+        self.assertEqual(sink.contents, ["done"])
+        self.assertNotIn("DSML", str(session.messages))
+
+    def test_dsml_in_code_is_answer_text(self):
+        text = '```\n<｜DSML｜ calls>\n<｜DSML｜ invoke name="read">\n```'
+        agent, _, sink, _, _ = self._agent([answer(text)])
+        self.assertEqual(agent.ask("show markup"), text)
+        self.assertEqual(sink.contents, [text])
+
     def test_closing_round_after_the_step_limit(self):
         agent, session, sink, client, workspace = self._agent(
             [
