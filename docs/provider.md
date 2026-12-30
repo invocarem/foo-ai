@@ -94,14 +94,16 @@ Chat Completions uses `text` and `image_url` parts with a nested URL. Responses 
 
 ## Request
 
-Each completion is a streaming `POST`. The socket read is bounded by the caller's stall bound: `--read-timeout` on the console program and on the page, 300 seconds unless the flag says otherwise, and `0` waits forever. A round that sends nothing for that long raises `ChatError` with `cannot reach {url}: {reason}`. The client follows HTTP redirects. Headers are `Content-Type: application/json`, `Accept: text/event-stream`, and, when the API key is non-empty, `Authorization: Bearer {key}`.
+Each completion uses a `POST` and normally streams. The socket read is bounded by the caller's stall bound: `--read-timeout` on the console program and on the page, 300 seconds unless the flag says otherwise, and `0` waits forever. A round that sends nothing for that long raises `ChatError` with `cannot reach {url}: {reason}`. The client follows HTTP redirects. Headers are `Content-Type: application/json`, `Accept: text/event-stream`, and, when the API key is non-empty, `Authorization: Bearer {key}`.
 
 Build the JSON object in this order. A later step overwrites an earlier key of the same name. `extra_body` is a shallow update: a nested table replaces that key, it does not merge into it.
 
 1. `model`, `messages`, and `stream: true`. An assistant message's `output` key is omitted. That key is only for the Responses API.
 2. `tools`, only when the caller passed a list. The summary call passes no list, and the key is omitted. An empty list would send `"tools": []`. Normal rounds send the enabled built-in tools, then `run_skill` when a skill is loaded, then MCP tools.
 3. Shallow-merge `extra_body`.
-4. If `stream_options` is still absent, set it to `{"include_usage": true}`. An extra body that already set `stream_options` wins.
+4. For streaming requests, default `stream_options` to `{"include_usage": true}`. For non-streaming requests omit `stream_options` and send `Accept: application/json`.
+
+For DeepSeek Chat Completions, the agent sets `stream: false` for the tool-enabled round immediately following a background shell start, read, stop or clear. A running job alone does not disable streaming. If a reply contains a raw DSML invocation instead of a structured call, the [agent loop](agent-loop.md) also requests the correction without streaming. These overrides last one request. Tool choice stays automatic by default so the model can finish with text. With non-streaming requests the read timeout must accommodate generation of the whole answer.
 
 Do not add `temperature` or `max_tokens` unless they arrive inside `extra_body`. A home request therefore has this shape:
 

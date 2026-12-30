@@ -16,23 +16,35 @@ python3 -m services.supervisor \
   --max-steps 100 --max-seconds 1800
 ```
 
-Use `--launch` and `--provider` to select worker settings. The total deadline includes verification. Supervisor reserves 20% of the budget, up to 60 seconds, for delivery and verification. Ctrl-C cancels the job. The acceptance script runs with `/bin/sh -e` in a clean checkout with a minimal environment. For multiple files, supply a directory containing `check.sh` and use `$ACCEPTANCE` inside the script to locate its siblings.
+Omit `--acceptance` for a local check only. A successful worker exit returns zero and records `status: "check passed"`, `tested: false` and `acceptance: "not requested"` in `run.json`. No commit is required. Review `head` and `uncommitted` in the report and the files in the run's `workspace/`. This mode creates no delivery bundle or replayable check.
 
-For a repository already prepared with the scenario fixture, replace `--acceptance` with the following options. The task and local check must match that scenario.
+Supply `--acceptance` to require a new commit and independent verification. See the [standalone TaskHub repair](examples/taskhub/README.md) for a complete example without DragonScale.
+
+Use `--launch` and `--provider` to select worker settings. For independently checked runs, the total deadline includes verification. Supervisor reserves 20% of the budget, up to 60 seconds, for delivery and verification. Ctrl-C cancels the job. The acceptance script runs with `/bin/sh -e` in a clean checkout with a minimal environment. For multiple files, supply a directory containing `check.sh` and use `$ACCEPTANCE` inside the script to locate its siblings.
+
+## Run a DragonScale scenario
+
+From the Foo AI repository root, run the TaskHub benchmark directly from DragonScale. No TaskHub checkout is needed.
 
 ```sh
---scenario knuth-exact-cover \
---dragonscale ~/code/DragonScale \
---grader-python ~/code/DragonScale/.venv/bin/python
+python3 -m services.supervisor \
+  --scenario debug-running-server \
+  --max-steps 100 --max-seconds 1800
 ```
 
-DragonScale stays in its own repository. Supervisor snapshots the committed grader and selected scenario at HEAD. It calls `bench.run --prebuilt` on the delivery and requires a `PASS` verdict. The score is informational. Replay requires the recorded Python environment with the grader dependencies. Use a Python release with tar extraction filters for DragonScale (3.11.4+).
+Supervisor snapshots the committed scenario and grader from `~/code/DragonScale` at HEAD. Use `--dragonscale PATH` for another checkout. It reads `prompt.md`, creates a fresh Git repository with the scenario fixture as its first commit, and keeps the grader and hidden tests outside the worker checkout. The vision scenario also gets the default generated diagram.
+
+The local check defaults to `python3 -m pytest -q`, except for `dragonscale-from-docs`, which uses `python3 -m unittest discover -s tests`. Override the prompt with `--task FILE` or the check with `--until COMMAND`. Supplying `--repo PATH` explicitly starts from that repository's HEAD instead of the fixture and preserves the worker's normal PATH.
+
+The grader uses DragonScale's `.venv/bin/python` when present, falling back to the Python running Supervisor. Override it with `--grader-python PATH`. For fixture runs, Supervisor prepends that interpreter's directory to the worker's PATH so local tests can find the same dependencies. Install pytest in that environment for the TaskHub scenario.
+
+Supervisor runs `bench.run --prebuilt` on a clean checkout of the delivery and requires a `PASS` verdict. The score is informational. Replay uses the saved grader snapshot and requires the recorded Python environment with the grader dependencies. Use a Python release with tar extraction filters for DragonScale (3.11.4+).
 
 ## Review or replay
 
 The printed run directory defaults to `~/FooRuns/run-*`. Read `run.json` for the result, `stdout.log` and `stderr.log` for worker output, and `verify.log` for acceptance output. DragonScale jobs also save `verify.dragonscale.json` when grading completes. Treat logs and the task text as private.
 
-Set `run` to the printed directory. Replay uses the saved Git bundle and acceptance snapshot. It leaves the original report unchanged.
+For runs with a delivery bundle, set `run` to the printed directory. Replay uses the saved Git bundle and acceptance snapshot. It leaves the original report unchanged.
 
 ```sh
 python3 -m services.supervisor.verify "$run"
@@ -62,7 +74,7 @@ Follow [Channel](../../docs/channel.md) for process separation and DragonScale f
 | DragonScale | Maintain benchmark scenarios, hidden checks, scoring and benchmark reports |
 | Reviewer | Approve the task and checks, inspect the delivered diff and decide whether to merge |
 
-## One run
+## One independently checked run
 
 1. **Freeze the inputs.** Record the source commit, task, local check, budgets, worker version and acceptance check digest. Save the approved acceptance files outside the worker's reach. Exclude credentials from reports.
 2. **Prepare a private repository.** Start a new branch at the recorded commit in an independent Git repository. This adapts the roadmap's worktree design to avoid sharing writable Git metadata with the source. Leave dirty files in the original checkout alone. Record how to fetch the resulting branch for review.

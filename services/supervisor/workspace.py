@@ -34,11 +34,19 @@ def git(directory, *args):
     return result.stdout.strip()
 
 
+def initialize(workspace, branch, object_format="sha1"):
+    git(workspace, "init", "--quiet", "--template=", "--initial-branch", branch,
+        "--object-format=" + object_format)
+    # Keep the transcript out of ordinary commits without editing the fixture.
+    exclude = workspace / ".git" / "info" / "exclude"
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    exclude.write_text(".foo-ai/\n")
+
+
 def prepare(root, run, record):
     base = git(root, "rev-parse", "--verify", "HEAD^{commit}")
     object_format = git(root, "rev-parse", "--show-object-format")
     branch = "foo/" + run.name
-    print(f"Run: {run}\nBase: {base}\nBranch: {branch}", flush=True)
     workspace = run / "workspace"
     workspace.mkdir()
     with tempfile.TemporaryDirectory(dir=run) as staging, (run / "prepare.log").open("wb") as log:
@@ -46,14 +54,7 @@ def prepare(root, run, record):
         execute(root, ["git", "bundle", "create", str(bundle), "HEAD"], log)
         # A linked worktree would need write access to the source repository's
         # common Git directory. Fetch objects without hard links or shared refs.
-        git(workspace, "init", "--quiet", "--template=", "--initial-branch", branch,
-            "--object-format=" + object_format)
-        # Foo saves its transcript under .foo-ai. Exclude it in this private
-        # repository so a source checkout without .gitignore still has a clean
-        # Git status and an ordinary commit leaves the transcript out.
-        exclude = workspace / ".git" / "info" / "exclude"
-        exclude.parent.mkdir(parents=True, exist_ok=True)
-        exclude.write_text(".foo-ai/\n")
+        initialize(workspace, branch, object_format)
         git(workspace, "-c", "fetch.fsckObjects=true", "fetch", "--no-tags",
             "--no-write-fetch-head", str(bundle), base)
     git(workspace, "update-ref", "HEAD", base)

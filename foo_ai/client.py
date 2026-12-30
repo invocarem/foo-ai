@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import copy
 import http.client
 import json
 import urllib.error
 import urllib.request
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from foo_ai.config import Provider, completions_url, responses_url
 
@@ -28,6 +29,12 @@ class Client:
     def __init__(self, provider: Provider, timeout: float | None = None):
         self.provider = provider
         self.timeout = timeout
+
+    def non_streaming(self):
+        """Keep subclass budgets and timeouts, overriding only this request."""
+        client = copy.copy(self)
+        client.provider = replace(self.provider, extra_body={**self.provider.extra_body, "stream": False})
+        return client
 
     def complete(self, messages: list[dict], tools: list[dict] | None, sink) -> Completion:
         responses = self.provider.api == "responses"
@@ -63,7 +70,7 @@ class Client:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         headers = {
             "Content-Type": "application/json",
-            "Accept": "text/event-stream",
+            "Accept": "text/event-stream" if payload["stream"] else "application/json",
         }
         if self.provider.api_key:
             headers["Authorization"] = f"Bearer {self.provider.api_key}"
@@ -308,7 +315,9 @@ def _chat_payload(provider: Provider, messages: list[dict], tools: list[dict] | 
         payload["tools"] = tools
     for key, value in provider.extra_body.items():
         payload[key] = value
-    if "stream_options" not in payload:
+    if not payload["stream"]:
+        payload.pop("stream_options", None)
+    elif "stream_options" not in payload:
         payload["stream_options"] = {"include_usage": True}
     return payload
 

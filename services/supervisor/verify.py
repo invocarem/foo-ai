@@ -113,6 +113,8 @@ def main(argv=None):
     try:
         run = args.run.expanduser().resolve()
         record = json.loads((run / "run.json").read_text())
+        if record.get("acceptance") == "not requested":
+            raise ValueError("local check only, no independent acceptance check to replay")
         print(WARNING, file=sys.stderr)
         with tempfile.NamedTemporaryFile(dir=run, prefix="replay-", delete=False) as log:
             print(f"Log: {log.name}", flush=True)

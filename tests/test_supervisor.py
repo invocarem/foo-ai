@@ -57,8 +57,8 @@ class SupervisorTests(unittest.TestCase):
         subprocess.run(["git", "-c", "user.email=test@localhost", "-c", "user.name=Test",
                         *args], cwd=self.repo, check=True)
 
-    def job(self, *args, expected=0):
-        if "--scenario" not in args:
+    def job(self, *args, expected=0, local_only=False):
+        if not local_only and "--scenario" not in args:
             args = (*args, "--acceptance", self.check)
         result = subprocess.run([*self.command, *args], capture_output=True, text=True, timeout=25)
         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
@@ -68,6 +68,31 @@ class SupervisorTests(unittest.TestCase):
     def replay(self):
         return subprocess.run([sys.executable, "-B", "-m", "services.supervisor.verify", self.run_dir],
                               capture_output=True, text=True, timeout=20)
+
+    def test_local_only_keeps_uncommitted_work(self):
+        self.worker.write_text(WORKER + "echo done > result")
+        record = self.job(local_only=True)
+        self.assertEqual(record["status"], "check passed")
+        self.assertEqual(record["local"], "passed")
+        self.assertEqual(record["acceptance"], "not requested")
+        self.assertFalse(record["tested"])
+        self.assertEqual(record["head"], record["base"])
+        self.assertIn("result", record["uncommitted"])
+        self.assertFalse((self.run_dir / "delivery.bundle").exists())
+        self.assertIn("local check only", self.replay().stderr)
+
+    def test_local_only_commit_is_unverified(self):
+        record = self.job(local_only=True)
+        self.assertNotEqual(record["base"], record["head"])
+        self.assertFalse(record["tested"])
+        self.assertEqual(record["status"], "check passed")
+
+    def test_local_only_worker_failure(self):
+        self.worker.write_text(WORKER + "exit 2")
+        record = self.job(local_only=True, expected=1)
+        self.assertEqual(record["status"], "failed")
+        self.assertEqual(record["local"], "failed")
+        self.assertEqual(record["acceptance"], "not requested")
 
     def test_delivery_and_replay(self):
         record = self.job()
@@ -132,7 +157,7 @@ class SupervisorTests(unittest.TestCase):
         record, = self.runs.glob("*/run.json")
         self.assertEqual(json.loads(record.read_text())["status"], "cancelled")
 
-    def test_grader_verdict_controls_acceptance(self):
+    def make_grader(self, verdict):
         for folder in ("bench", "scenarios/demo"):
             (self.repo / folder).mkdir(parents=True)
         (self.repo / "LICENSE").touch()
@@ -147,9 +172,43 @@ out = Path(os.environ['DRAGONSCALE_RUNS']) / 'delivery'
 out.mkdir(parents=True)
 (out / 'report.json').write_text('{"verdict":{"result":"FAIL"},"score":{"total":40}}')
 """)
+        grader = self.repo / "bench/run.py"
+        grader.write_text(grader.read_text().replace("FAIL", verdict))
         self.git("add", "bench", "scenarios", "LICENSE")
         self.git("commit", "-qm", "grader")
+
+    def test_grader_verdict_controls_acceptance(self):
+        self.make_grader("FAIL")
         record = self.job("--scenario", "demo", "--dragonscale", self.repo, expected=1)
         self.assertFalse(record["tested"])
         self.assertEqual(record["dragonscale"]["score"], 40)
         self.assertIn("verdict FAIL", self.replay().stderr)
+
+    def test_scenario_without_source_or_task(self):
+        self.make_grader("PASS")
+        source = self.repo / "scenarios/demo"
+        (source / "fixture").mkdir()
+        (source / "fixture/base").write_text("original")
+        (source / "prompt.md").write_text("Fix the fixture")
+        (source / "hidden").mkdir()
+        (source / "hidden/check").touch()
+        self.git("add", "scenarios")
+        self.git("commit", "-qm", "scenario")
+        (source / "fixture/base").write_text("dirty")
+        (source / "prompt.md").write_text("ignore me")
+        self.worker.write_text(WORKER + """
+test ! -e hidden
+test ! -e bench
+test ! -e prompt.md
+test "$(git rev-list --count HEAD)" = 1
+echo "$*" | grep -F 'Fix the fixture'
+echo "$*" | grep -F 'python3 -m pytest -q'
+""" + DELIVER)
+        self.command = [sys.executable, "-B", "-m", "services.supervisor",
+                        "--worker", self.worker, "--runs", self.runs]
+        record = self.job("--scenario", "demo", "--dragonscale", self.repo)
+        self.assertTrue(record["tested"])
+        self.assertEqual(record["task"], "Fix the fixture")
+        self.assertEqual(record["source"], "scenarios/demo/fixture")
+        shutil.rmtree(self.repo)
+        self.assertEqual(self.replay().returncode, 0)

@@ -68,7 +68,7 @@ Goals 1–3 are complete. See [Progress](#progress) for the trial results.
 
 [DragonScale](https://github.com/invocarem/DragonScale) is the agent benchmark. It runs Foo AI on whole tasks (build, repair, algorithm, vision, and CLI rebuilds from specifications) and grades the result with no LLM judge. It stays in its own repository.
 
-`bench/` here is only a quick check that the model picks the right tool from the current schemas. It does not grow into a second agent benchmark.
+`evals/` here is only a quick check that the model picks the right tool from the current schemas. It does not grow into a second agent benchmark.
 
 - Run every implemented DragonScale scenario on the current model. Record the model, Foo revision, scenario version and hashes, budget, tokens and outcome. Keep timeouts visible and report unavailable vision trials separately.
 - When a goal below needs a task that DragonScale lacks, such as reading a server's log, add the scenario there.
@@ -180,7 +180,7 @@ The overnight result is a branch the user can review in the morning. Isolation c
 2. Before adding a tool, show a real task that existing tools, programs and skills cannot perform reliably and safely. For a new kind of input, try extending the tool result first.
 3. Apply the same test to new modes and arguments. Hiding ten operations behind a single tool name still leaves ten choices.
 4. Keep the running program free of third-party packages and `foo_ai/agent.py` under 300 lines.
-5. Measure changes before and after. Use `bench/` for tool selection and DragonScale for task completion. Remove features that do not help.
+5. Measure changes before and after. Use `evals/` for tool selection and DragonScale for task completion. Remove features that do not help.
 
 ## Not planned
 

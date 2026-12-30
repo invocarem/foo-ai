@@ -10,7 +10,7 @@ of ``edit_file`` and ``write_file``, an ``old_string`` that matches twice, an
 ``ask`` payload the asker cannot show.
 
 The program does not import this module, this module runs no tool, and it writes
-only under ``bench/results``. ``bench/README.md`` has the probe format, the
+only under ``evals/results``. ``evals/README.md`` has the probe format, the
 seeded history, the treatment fields, and the boundary rules.
 """
 
@@ -575,22 +575,22 @@ def write_report(path: Path, header: dict, results: list[Result]) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="bench",
+        prog="evals",
         description="Probe the model with the tool schemas foo-ai sends.",
         allow_abbrev=False,
     )
     parser.add_argument("--probes", default=None, metavar="DIR",
-                        help="the probe folder (default: bench/probes)")
+                        help="the probe folder (default: evals/probes)")
     parser.add_argument("--provider", default=None, metavar="NAME")
     parser.add_argument("--config", default=None, metavar="PATH",
                         help="settings file the page writes (default: the user's config directory)")
     parser.add_argument("--workspace", default=None, metavar="DIR",
                         help="the workspace whose skills go in the system prompt "
-                             "(default: bench/workspace, the fixture the probes describe)")
+                             "(default: evals/workspace, the fixture the probes describe)")
     parser.add_argument("--only", action="append", default=None, metavar="WORD",
                         help="keep the probes whose id contains this word; repeatable")
     parser.add_argument("--out", default=None, metavar="PATH",
-                        help="the JSON report to write (default: bench/results/<UTC stamp>.json)")
+                        help="the JSON report to write (default: evals/results/<UTC stamp>.json)")
     parser.add_argument("--timeout", type=float, default=_DEFAULT_TIMEOUT, metavar="SECONDS",
                         help="give up on a round that sends nothing for this long (default: 120)")
     parser.add_argument("--dry-run", action="store_true",

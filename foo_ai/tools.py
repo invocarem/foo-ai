@@ -727,7 +727,7 @@ def plan_edit(workspace: Path, args: dict) -> tuple[Path, str, str, str] | str:
     The editor's rule is written once, here: the file, its text, the
     ``old_string`` as the file spells it, and the ``new_string``. A string is
     the error ``edit_file`` returns instead of editing, so a caller that must
-    not write — the bench's ``unique`` check — reports the answer the editor
+    not write — the evals' ``unique`` check — reports the answer the editor
     would have given, down to a path outside the workspace and a file that is
     not there. A CRLF file and an ``old_string`` written with LF are the same
     edit, so a count of zero for the LF text is not yet a miss.

@@ -4,15 +4,20 @@ import json
 from pathlib import Path
 import re
 import shutil
+import sys
 import tarfile
+import tempfile
 
-from .workspace import execute, git
+from .workspace import execute, git, initialize
 
 
 def snapshot(repo, scenario, python, run, record):
     if not re.fullmatch("[a-zA-Z0-9_-]+", scenario):
         raise ValueError("expected a scenario name")
     repo = repo.expanduser().resolve()
+    if python is None:
+        venv = repo / ".venv/bin/python"
+        python = venv if venv.is_file() else Path(sys.executable)
     revision = git(repo, "rev-parse", "--verify", "HEAD^{commit}")
     checks = run / "acceptance"
     checks.mkdir()
@@ -22,6 +27,36 @@ def snapshot(repo, scenario, python, run, record):
     # Preserve a virtual environment's interpreter symlink.
     record["dragonscale"] = dict(revision=revision, scenario=scenario,
                                  python=str(python.expanduser().absolute()))
+
+
+def prepare(run, record, *, use_fixture):
+    """Use the very same revision for the worker inputs and the grader."""
+    config = record["dragonscale"]
+    scenario = config["scenario"]
+    with tempfile.TemporaryDirectory(dir=run) as temp:
+        root = Path(temp)
+        with tarfile.open(run / "acceptance/grader.tar") as archive:
+            archive.extractall(root, filter="data")
+        source = root / "scenarios" / scenario
+        if record["task"] is None:
+            record["task"] = (source / "prompt.md").read_text().strip()
+        if not use_fixture:
+            return
+        workspace = run / "workspace"
+        (source / "fixture").rename(workspace)
+        if scenario == "vision-diagram":
+            # Match bench.run's default seed and layout.
+            with (run / "prepare.log").open("ab") as log, (workspace / "diagram.png").open("wb") as out:
+                execute(root, [config["python"], "-c",
+                               "import sys; from bench.diagram import render; "
+                               "sys.stdout.buffer.write(render(42, 0))"], log, out)
+    branch = "foo/" + run.name
+    initialize(workspace, branch)
+    git(workspace, "add", "-f", ".")
+    git(workspace, "-c", "user.name=Supervisor", "-c", "user.email=supervisor@localhost",
+        "commit", "-qm", f"DragonScale {scenario} fixture at {config['revision']}")
+    record.update(source=f"scenarios/{scenario}/fixture", branch=branch,
+                  base=git(workspace, "rev-parse", "HEAD"))
 
 
 def grade(checkout, checks, record, log, env, timeout):

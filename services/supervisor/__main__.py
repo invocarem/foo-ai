@@ -1,4 +1,4 @@
-"""Run one trusted task through the Foo CLI and verify the committed result."""
+"""Run a trusted Foo CLI task with optional independent verification."""
 
 import argparse
 import json
@@ -22,6 +22,9 @@ def dispatch(args, run, record, seconds):
     cwd = run / "workspace"
     env = {key: value for key, value in os.environ.items()
            if not key.startswith(("GIT_", "HERMES_", "PYTHONPATH", "PYTHONHOME"))}
+    if args.scenario and args.repo is None:
+        bindir = Path(record["dragonscale"]["python"]).parent
+        env["PATH"] = str(bindir) + os.pathsep + env.get("PATH", os.defpath)
     env.update(GIT_AUTHOR_NAME="Foo AI", GIT_COMMITTER_NAME="Foo AI",
                GIT_AUTHOR_EMAIL="foo@localhost", GIT_COMMITTER_EMAIL="foo@localhost",
                GIT_TERMINAL_PROMPT="0")
@@ -37,8 +40,10 @@ def dispatch(args, run, record, seconds):
         cmd.extend(["--launch", str(args.launch.expanduser().resolve(strict=True))])
     if args.provider:
         cmd.extend(["--provider", args.provider])
-    cmd.extend(["--", f"Work in this repository. Commit the delivery on {record['branch']}. "
-                "Only committed files will be independently checked.\n\n" + record["task"]])
+    instruction = f"Work in this repository on {record['branch']}."
+    if args.acceptance or args.scenario:
+        instruction += " Commit the delivery. Only committed files will be independently checked."
+    cmd.extend(["--", instruction + "\n\n" + record["task"]])
     with (run / "stdout.log").open("wb") as out, (run / "stderr.log").open("wb") as err:
         with proc.spawn(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                         stdout=out, stderr=err) as child:
@@ -61,33 +66,46 @@ def expired(*_):
 
 
 def supervise(args, repo, run, task):
+    independent = args.acceptance is not None or args.scenario is not None
     record = dict(status="started", tested=False, task=task, check=args.until,
                   seconds=args.max_seconds, steps=args.max_steps, provider=args.provider,
-                  local="pending", acceptance="pending")
+                  local="pending", acceptance="pending" if independent else "not requested")
     started = time.monotonic()
     previous = signal.signal(signal.SIGALRM, expired)
     terminate = signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
         signal.setitimer(signal.ITIMER_REAL, args.max_seconds)
-        workspace.prepare(repo, run, record)
         if args.scenario:
             dragonscale.snapshot(args.dragonscale, args.scenario, args.grader_python, run, record)
-        else:
+            if repo is None or task is None:
+                dragonscale.prepare(run, record, use_fixture=repo is None)
+            if not record["task"]:
+                raise ValueError("scenario prompt must be nonblank")
+        elif args.acceptance:
             verify.snapshot(args.acceptance, run)
-        record["acceptance_sha256"] = verify.digest(run / "acceptance")
+        if repo is not None:
+            workspace.prepare(repo, run, record)
+        print(f"Base: {record['base']}\nBranch: {record['branch']}", flush=True)
+        if independent:
+            record["acceptance_sha256"] = verify.digest(run / "acceptance")
         (run / "run.json").write_text(json.dumps(record, indent=2))
-        reserve = min(60, args.max_seconds / 5)
+        reserve = min(60, args.max_seconds / 5) if independent else 0
         seconds = int(args.max_seconds - (time.monotonic() - started) - reserve)
         if seconds < 1:
             raise TimeoutError("no worker time remaining")
         record["local"] = "running"
         dispatch(args, run, record, seconds)
         record["local"] = "passed"
-        record["acceptance"] = "running"
-        with (run / "verify.log").open("wb") as log:
-            verify.export(run, record, log)
-            verify.verify(run, record, log)
-        record.update(status="tested", tested=True)
+        if independent:
+            record["acceptance"] = "running"
+            with (run / "verify.log").open("wb") as log:
+                verify.export(run, record, log)
+                verify.verify(run, record, log)
+            record.update(status="tested", tested=True)
+        else:
+            record["head"] = workspace.git(run / "workspace", "rev-parse", "HEAD")
+            record["uncommitted"] = workspace.git(run / "workspace", "status", "--porcelain")
+            record["status"] = "check passed"
     except (KeyboardInterrupt, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         status = "failed"
         if isinstance(exc, KeyboardInterrupt):
@@ -109,6 +127,9 @@ def supervise(args, repo, run, task):
     if record["tested"]:
         print(f"Tested commit: {record['commit']}")
         return 0
+    if record["status"] == "check passed":
+        print(f"Local check passed. No independent verification. Workspace: {run / 'workspace'}")
+        return 0
     print(record["problem"], file=sys.stderr)
     return 1
 
@@ -116,34 +137,48 @@ def supervise(args, repo, run, task):
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="python3 -m services.supervisor",
                                      description=__doc__, epilog=verify.WARNING, allow_abbrev=False)
-    parser.add_argument("--repo", type=Path, default=Path.cwd())
+    parser.add_argument("--repo", type=Path, help="source repository (default: scenario fixture or current directory)")
     parser.add_argument("--runs", type=Path, default=Path.home() / "FooRuns")
-    parser.add_argument("--task", type=Path, required=True)
-    parser.add_argument("--until", required=True, help="local shell check")
-    checks = parser.add_mutually_exclusive_group(required=True)
-    checks.add_argument("--acceptance", type=Path, help="script or directory with check.sh")
+    parser.add_argument("--task", type=Path, help="task file (defaults to scenario prompt)")
+    parser.add_argument("--until", help="local shell check (defaults to scenario tests)")
+    checks = parser.add_mutually_exclusive_group()
+    checks.add_argument("--acceptance", type=Path, help="optional independent script or directory with check.sh")
     checks.add_argument("--scenario", help="DragonScale scenario for grading the delivery")
     parser.add_argument("--dragonscale", type=Path, default=Path.home() / "code/DragonScale")
-    parser.add_argument("--grader-python", type=Path, default=Path(sys.executable))
+    parser.add_argument("--grader-python", type=Path, help="defaults to DragonScale .venv/bin/python, then current Python")
     parser.add_argument("--worker", default="foo-ai")
     parser.add_argument("--launch", type=Path)
     parser.add_argument("--provider")
     parser.add_argument("--max-steps", type=int)
     parser.add_argument("--max-seconds", type=int, default=3600)
     args = parser.parse_args(argv)
+    if args.scenario == "":
+        parser.error("--scenario requires a scenario name")
+    if args.scenario is None:
+        if args.task is None or args.until is None:
+            parser.error("repository jobs require --task and --until")
+        args.repo = args.repo or Path.cwd()
+    elif args.until is None:
+        args.until = ("python3 -m unittest discover -s tests" if args.scenario == "dragonscale-from-docs"
+                      else "python3 -m pytest -q")
     if args.max_seconds < 2 or (args.max_steps is not None and args.max_steps < 1):
         parser.error("allow at least two seconds and a positive step budget")
     try:
         print(verify.WARNING, file=sys.stderr)
-        task = args.task.expanduser().read_text().strip()
-        if not task or not args.until.strip():
+        task = args.task.expanduser().read_text().strip() if args.task else None
+        if task == "" or not args.until.strip():
             raise ValueError("task and local check must be nonblank")
-        repo = Path(workspace.git(args.repo.expanduser(), "rev-parse", "--show-toplevel")).resolve()
         runs = args.runs.expanduser().resolve()
-        if runs.is_relative_to(repo):
-            raise ValueError("runs must be outside the source checkout")
+        repo = None
+        if args.repo:
+            repo = Path(workspace.git(args.repo.expanduser(), "rev-parse", "--show-toplevel")).resolve()
+            if runs.is_relative_to(repo):
+                raise ValueError("runs must be outside the source checkout")
+        if args.scenario and runs.is_relative_to(args.dragonscale.expanduser().resolve()):
+            raise ValueError("runs must be outside DragonScale")
         runs.mkdir(parents=True, exist_ok=True)
         run = Path(tempfile.mkdtemp(prefix="run-", dir=runs))
+        print(f"Run: {run}", flush=True)
         return supervise(args, repo, run, task)
     except (OSError, ValueError) as exc:
         print(exc, file=sys.stderr)

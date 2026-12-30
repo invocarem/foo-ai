@@ -1,7 +1,7 @@
-"""Offline checks for ``bench/run.py``: no endpoint and no probe run.
+"""Offline checks for ``evals/run.py``: no endpoint and no probe run.
 
-Run it from the repository root with ``python -m bench.selftest``. It is not a
-``test_*.py`` file, and ``tests/`` never imports the bench: the package does not
+Run it from the repository root with ``python -m evals.selftest``. It is not a
+``test_*.py`` file, and ``tests/`` never imports the evals: the package does not
 install this folder, so the suite has no way to import it, and the suite stays
 offline and deterministic while a probe run needs a live endpoint.
 
@@ -17,7 +17,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from bench.run import (
+from evals.run import (
     Probe,
     ProbeError,
     Step,
@@ -425,14 +425,14 @@ class ReportTests(unittest.TestCase):
             score(_probe(id="01-read-file"), _completion([_call("read_file", {"path": "x"})])),
             score(_probe(id="02-edit", tool="edit_file"), _completion([_call("read_file", {"path": "x"})])),
         ]
-        text = report(results, self.header(), Path("bench/results/x.json"))
+        text = report(results, self.header(), Path("evals/results/x.json"))
         self.assertIn("01-read-file", text)
         self.assertIn("02-edit", text)
         self.assertIn("called read_file, wanted edit_file", text)
         self.assertIn('    args: {"path": "x"}', text)
         self.assertIn("2 probes: 1 pass, 0 partial, 1 fail", text)
-        self.assertIn(str(Path("bench/results/x.json")), text)
-        one = report(results[:1], self.header(), Path("bench/results/x.json"))
+        self.assertIn(str(Path("evals/results/x.json")), text)
+        one = report(results[:1], self.header(), Path("evals/results/x.json"))
         self.assertIn("1 probe: 1 pass, 0 partial, 0 fail", one)
 
     def test_the_json_report_keeps_the_treatment_and_one_object_per_probe(self):
@@ -474,7 +474,7 @@ def _slashes(text: str) -> str:
 
 
 class FixtureTests(unittest.TestCase):
-    """A seeded result has to be what the tool returns for ``bench/workspace``.
+    """A seeded result has to be what the tool returns for ``evals/workspace``.
 
     This is the check that keeps a probe honest: change the fixture or a tool's
     output format, and every seeded result that no longer matches fails here
