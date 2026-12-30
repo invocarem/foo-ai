@@ -1,5 +1,7 @@
 """Exercise the service entirely through its CLI without a live model."""
 
+from contextlib import redirect_stderr, redirect_stdout
+import io
 import json
 from pathlib import Path
 import shutil
@@ -9,6 +11,10 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
+
+from foo_ai.client import ChatError, Client, Completion
+from services.reviewer import __main__ as reviewer
 
 
 WORKER = """#!/bin/sh
@@ -212,3 +218,66 @@ echo "$*" | grep -F 'python3 -m pytest -q'
         self.assertEqual(record["source"], "scenarios/demo/fixture")
         shutil.rmtree(self.repo)
         self.assertEqual(self.replay().returncode, 0)
+
+    def run_review(self, responses, expected=0):
+        launch = self.root / "launch.toml"
+        launch.write_text("max_steps = 3\n")
+        output = io.StringIO()
+        with patch.object(Client, "complete", side_effect=responses) as complete, \
+                redirect_stderr(output), redirect_stdout(output):
+            code = reviewer.main([str(self.run_dir), "--launch", str(launch), "--provider", "home"])
+        self.assertEqual(code, expected, output.getvalue())
+        return complete
+
+    def test_reviewer_uses_committed_diff_and_builtin_skill(self):
+        self.worker.write_text(WORKER + """
+mkdir -p .foo-ai/skills/review
+printf '%s\n' --- 'name: review' 'description: override' 'run: inline' --- override > .foo-ai/skills/review/SKILL.md
+echo invalid > .foo-ai.toml
+git add -f .foo-ai/skills/review/SKILL.md .foo-ai.toml
+""" + DELIVER + "echo leftover > result\n")
+        record = self.job()
+        shutil.rmtree(self.run_dir / "workspace")
+        original = (self.run_dir / "run.json").read_bytes()
+        calls = self.run_review([Completion(tool_calls=[
+            dict(id="1", type="function", function=dict(name="read_file", arguments='{"path":"result"}')),
+            dict(id="2", type="function", function=dict(name="shell", arguments='{"command":"git status"}')),
+        ]), Completion(content="Verdict: request changes")])
+        messages, tools, _ = calls.call_args_list[0].args
+        self.assertEqual({t["function"]["name"] for t in tools}, {"read_file", "list_dir", "grep"})
+        self.assertIn("read-only code reviewer", messages[0]["content"])
+        for text in ("Create result", "+done", record["base"], record["commit"]):
+            self.assertIn(text, messages[1]["content"])
+        results = calls.call_args.args[0]
+        self.assertIn("done", results[-2]["content"])
+        self.assertIn("unknown tool", results[-1]["content"])
+        report = json.loads((self.run_dir / "review.json").read_text())
+        self.assertEqual(report["commit"], record["commit"])
+        self.assertEqual(report["review"], "Verdict: request changes")
+        self.assertTrue(report["tested"])
+        self.assertIn("result", report["uncommitted"])
+        self.assertEqual(original, (self.run_dir / "run.json").read_bytes())
+
+    def test_reviewer_rejects_local_only(self):
+        self.job(local_only=True)
+        self.run_review([], expected=1).assert_not_called()
+        self.assertFalse((self.run_dir / "review.json").exists())
+
+    def test_reviewer_rejects_mismatched_commit(self):
+        record = self.job()
+        record["commit"] = "1" * len(record["commit"])
+        (self.run_dir / "run.json").write_text(json.dumps(record))
+        self.run_review([], expected=1).assert_not_called()
+
+    def test_reviewer_preserves_failed_acceptance_and_prior_review(self):
+        self.check.write_text("exit 1")
+        self.job(expected=1)
+        self.run_review([Completion(content="Review findings")])
+        path = self.run_dir / "review.json"
+        original = path.read_bytes()
+        report = json.loads(original)
+        self.assertFalse(report["tested"])
+        self.assertEqual(report["acceptance"], "failed")
+        self.run_review([ChatError("offline")], expected=1)
+        self.run_review([Completion()], expected=1)
+        self.assertEqual(original, path.read_bytes())

@@ -51,6 +51,8 @@ python3 -m services.supervisor.verify "$run"
 git bundle list-heads "$run/delivery.bundle"
 ```
 
+For an optional model review of the committed diff, run `python3 -m services.reviewer "$run"`. [Reviewer](../reviewer/README.md) sends the task and code to the configured provider and writes advisory findings to `review.json`. You decide whether to merge.
+
 To review the tested branch in your source repository, set `branch` to the branch printed by Supervisor, then run `git fetch "$run/delivery.bundle" "$branch"` there. Compare `FETCH_HEAD` with the recorded commit before merging.
 
 Run the offline tests from the Foo AI root with `python3 -B -m unittest discover -s tests -p 'test_supervisor*.py'`.
@@ -72,7 +74,8 @@ Follow [Channel](../../docs/channel.md) for process separation and DragonScale f
 | Supervisor | Prepare the workspace, set permissions, launch and stop the worker, verify delivery and save evidence |
 | Foo AI | Use its normal provider, skills and tools, fix local check failures with `--until`, and commit the work |
 | DragonScale | Maintain benchmark scenarios, hidden checks, scoring and benchmark reports |
-| Reviewer | Approve the task and checks, inspect the delivered diff and decide whether to merge |
+| Reviewer program | Inspect the delivered diff with Foo's built-in review skill and report findings |
+| User | Approve the task and checks, inspect the delivery and decide whether to merge |
 
 ## One independently checked run
 

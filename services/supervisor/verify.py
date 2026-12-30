@@ -80,22 +80,28 @@ git diff --stat --no-ext-diff "$4" "$3"
 """
 
 
+def checkout_delivery(run, record, root, log, timeout=None):
+    """Restore only the recorded branch and verify both ends of the diff."""
+    if record["commit"] == record["base"]:
+        raise ValueError("no new commit on the delivery branch")
+    checkout = root / "checkout"
+    checkout.mkdir()
+    fmt = "sha256" if len(record["base"]) == 64 else "sha1"
+    changes = execute(checkout, [
+        "/bin/sh", "-ec", CHECKOUT, "checkout", fmt, record["branch"],
+        record["commit"], record["base"], str(run / "delivery.bundle"),
+    ], log, timeout=timeout, env=environment(root))
+    if not changes:
+        raise ValueError("delivery has no changes from the base")
+    return checkout, changes
+
+
 def verify(run, record, log, timeout=None):
     if digest(run / "acceptance") != record["acceptance_sha256"]:
         raise ValueError("acceptance snapshot changed")
-    if record["commit"] == record["base"]:
-        raise ValueError("no new commit on the delivery branch")
     with tempfile.TemporaryDirectory(dir=run) as temp:
         root = Path(temp)
-        checkout = root / "checkout"
-        checkout.mkdir()
-        fmt = "sha256" if len(record["base"]) == 64 else "sha1"
-        record["changes"] = execute(checkout, [
-            "/bin/sh", "-ec", CHECKOUT, "checkout", fmt, record["branch"],
-            record["commit"], record["base"], str(run / "delivery.bundle"),
-        ], log, timeout=timeout, env=environment(root))
-        if not record["changes"]:
-            raise ValueError("delivery has no changes from the base")
+        checkout, record["changes"] = checkout_delivery(run, record, root, log, timeout)
         checks = root / "acceptance"
         shutil.copytree(run / "acceptance", checks, symlinks=True)
         if digest(checks) != record["acceptance_sha256"]:
