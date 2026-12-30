@@ -143,9 +143,11 @@ This is an experiment. Keep it only if the task results from goal 1 improve.
 
 The overnight result is a branch the user can review in the morning. Isolation comes first, so an unattended run cannot change the user's checkout or the host.
 
+[Supervisor](../services/supervisor/README.md) runs one trusted task at a time. Foo uses [`--until`](agent-loop.md#checked-one-shot-runs) to fix local failures. Supervisor then checks the committed files in a clean checkout using an acceptance script or DragonScale. The [review and replay guide](../services/supervisor/README.md#review-or-replay) explains how to reproduce the result without launching Foo again.
+
 #### 7a. Isolate the overnight run
 
-- Start from a recorded base commit in a separate worktree on a new branch. Leave the user's checkout and uncommitted changes untouched.
+- Start from a recorded base commit on a new branch in a private Git repository. Leave the user's checkout and uncommitted changes untouched.
 - Set permissions before the run. If the task needs additional permission, stop and report the blocker.
 - Isolate unattended shell commands from the host: run them in a sandbox with the worktree mounted, or restrict them to the worktree and require approval outside it.
 
@@ -197,6 +199,6 @@ The overnight result is a branch the user can review in the morning. Isolation c
 | 4. Keep notes | Not started |
 | 5. Learn skills safely | Not started |
 | 6. Let skills call skills | Not started |
-| 7a. Isolate the overnight run | Next. Draft the isolation requirements and acceptance checks for review. |
-| 7b. Prove the delivered commit | Not started |
+| 7a. Isolate the overnight run | In progress. Supervisor keeps Git history separate. Shell commands can still access the host. Next, enforce isolation and test that a write outside the workspace is blocked. |
+| 7b. Prove the delivered commit | In progress. Verification and replay work, and the missing-file control fails as expected. The overnight self-change and `foo-from-docs` rebuild remain open. |
 | 8. Recover automatically | In progress. The manual path shipped as `/resume`, which answers an unfinished turn ([Agent loop](agent-loop.md#unfinished-turns)). Retrying without a typed command is not started. |
