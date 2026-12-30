@@ -25,6 +25,7 @@ You can also regrade a saved submission or try a deliberately broken one
 without contacting a model.
 
 For a first live trial on Foo AI itself, follow [Goal 7b · Give Foo AI the version alias task](supervisor-version-alias.md).
+For the next live trial, [repair TaskHub with DragonScale](supervisor-debug-running-server.md).
 
 ## Execution
 
