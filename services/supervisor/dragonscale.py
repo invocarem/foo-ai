@@ -1,0 +1,42 @@
+"""Grade a delivered checkout using a snapshot of an external DragonScale repo."""
+
+import json
+from pathlib import Path
+import re
+import shutil
+import tarfile
+
+from .workspace import execute, git
+
+
+def snapshot(repo, scenario, python, run, record):
+    if not re.fullmatch("[a-zA-Z0-9_-]+", scenario):
+        raise ValueError("expected a scenario name")
+    repo = repo.expanduser().resolve()
+    revision = git(repo, "rev-parse", "--verify", "HEAD^{commit}")
+    checks = run / "acceptance"
+    checks.mkdir()
+    with (checks / "grader.tar").open("wb") as archive, (run / "prepare.log").open("ab") as log:
+        execute(repo, ["git", "archive", revision, "LICENSE", "bench", "scenarios/" + scenario],
+                log, archive)
+    # Preserve a virtual environment's interpreter symlink.
+    record["dragonscale"] = dict(revision=revision, scenario=scenario,
+                                 python=str(python.expanduser().absolute()))
+
+
+def grade(checkout, checks, record, log, env, timeout):
+    config = record["dragonscale"]
+    with tarfile.open(checks / "grader.tar") as archive:
+        archive.extractall(checks, filter="data")
+    env["DRAGONSCALE_RUNS"] = str(checks / "runs")
+    execute(checks, [config["python"], "-m", "bench.run", "--scenario", config["scenario"],
+                     "--label", "delivery", "--prebuilt", str(checkout)],
+            log, log, timeout, env=env)
+    result = checks / "runs" / "delivery" / "report.json"
+    saved = Path(log.name).with_suffix(".dragonscale.json")
+    shutil.copyfile(result, saved)
+    report = json.loads(saved.read_text())
+    verdict = report["verdict"]["result"]
+    config.update(verdict=verdict, score=report.get("score", {}).get("total"))
+    if verdict != "PASS":
+        raise ValueError(f"DragonScale verdict {verdict}, see {saved}")
