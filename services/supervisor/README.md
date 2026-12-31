@@ -32,7 +32,7 @@ python3 -m services.supervisor \
   --max-steps 100 --max-seconds 1800
 ```
 
-The scenario run directory is named `run-<scenario>-001`, then `-002` and so on in the runs directory. Supervisor snapshots the committed scenario and grader from `~/code/DragonScale` at HEAD. Use `--dragonscale PATH` for another checkout. It reads `prompt.md`, creates a fresh Git repository with the scenario fixture as its first commit, and keeps the grader and hidden tests outside the worker checkout. The vision scenario also gets the default generated diagram.
+The scenario run directory is named `run-<scenario>-001`, then `-002` and so on in the runs directory. See [Build foo-from-docs with Supervisor](foo-from-docs.md) for one scenario's full flow, artifacts and delivered-docs rebuild. Supervisor snapshots the committed scenario and grader from `~/code/DragonScale` at HEAD. Use `--dragonscale PATH` for another checkout. It reads `prompt.md`, creates a fresh Git repository with the scenario fixture as its first commit, and keeps the grader and hidden tests outside the worker checkout. The vision scenario also gets the default generated diagram.
 
 The local check defaults to `python3 -m pytest -q`, except for `dragonscale-from-docs`, which uses `python3 -m unittest discover -s tests`. Override the prompt with `--task FILE` or the check with `--until COMMAND`. Supplying `--repo PATH` explicitly starts from that repository's HEAD instead of the fixture and preserves the worker's normal PATH.
 
@@ -42,7 +42,7 @@ Supervisor runs `bench.run --prebuilt` on a clean checkout of the delivery and r
 
 ## Rebuild from delivered docs
 
-For [goal 7b](../../docs/roadmap.md#7b-prove-the-delivered-commit), first run the Foo feature task with independent acceptance. Set `run` to its tested run directory. Start a second worker with its own budget.
+[Build foo-from-docs with Supervisor](foo-from-docs.md) explains both specification modes and the saved evidence. For [goal 7b](../../docs/roadmap.md#7b-prove-the-delivered-commit), first run the Foo feature task with independent acceptance. Set `run` to its tested run directory. Start a second worker with its own budget.
 
 ```sh
 python3 -m services.supervisor --scenario foo-from-docs --rebuild-from "$run" \
