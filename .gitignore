@@ -21,8 +21,8 @@ __pycache__/
 /build/
 /dist/
 
-# Bench run output. The probes are committed; a report is not.
-bench/results/
+# Eval run output. The probes are committed; a report is not.
+evals/results/
 
 # Editor swap files, which can hold a copy of foo-ai.toml.
 *.swp

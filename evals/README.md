@@ -1,9 +1,9 @@
-# Benchmark
+# Tool-call evals
 
 The model is measured against the tool schemas this program actually sends. One
 round per probe: the real system prompt, the real `Toolbox.schemas()`, the user
 turn, the calls a probe seeds to stand in for the context phase, and the tool
-call that comes back. No agent loop, and no tool is executed: `bench/workspace`
+call that comes back. No agent loop, and no tool is executed: `evals/workspace`
 makes the seeded results true, and the `unique` check reads it to answer the
 edit probes.
 
@@ -19,16 +19,16 @@ reads them.
 From the repository root, so the launch file is the one the CLI reads:
 
 ```sh
-python -m bench.run                  # all probes, results under bench/results/
-python -m bench.run --dry-run        # the plan, with no client and no token
-python -m bench.run --only edit      # the probes whose id contains "edit"
-python -m bench.run --provider home  # the same flag the CLI has
-python -m bench.run --out run.json   # a chosen report path
+python -m evals.run                  # all probes, results under evals/results/
+python -m evals.run --dry-run        # the plan, with no client and no token
+python -m evals.run --only edit      # the probes whose id contains "edit"
+python -m evals.run --provider home  # the same flag the CLI has
+python -m evals.run --out run.json   # a chosen report path
 ```
 
 `--config` names the settings file the page writes, when it is not the default
 one. `--workspace` names the workspace whose skills go into the system prompt;
-it defaults to `bench/workspace`, the fixture the probes describe, and no tool
+it defaults to `evals/workspace`, the fixture the probes describe, and no tool
 runs inside it. `--timeout` is the client's read timeout in seconds, 120 by
 default.
 
@@ -36,12 +36,12 @@ The console table is plain ASCII, so a run redirected to a file on Windows still
 writes it. The JSON report keeps the model's own text as it came.
 
 ```sh
-python -m bench.selftest             # the runner's own checks, offline
+python -m evals.selftest             # the runner's own checks, offline
 ```
 
 ## A probe file
 
-One `*.toml` file per probe, in `bench/probes`, named so the file order is the
+One `*.toml` file per probe, in `evals/probes`, named so the file order is the
 report order. The file name without `.toml` is the probe id.
 
 ```toml
@@ -107,7 +107,7 @@ round reading. `history` is how a probe starts from the state the loop is in
 after the reading: each step becomes the assistant turn that called the tool and
 the tool turn that answered it, in order, and the probe's round is the next
 turn. A step is `tool`, `arguments`, and `result`, and its result has to be what
-the tool would answer for `bench/workspace` — `bench/selftest.py` runs every step
+the tool would answer for `evals/workspace` — `evals/selftest.py` runs every step
 against the real `Toolbox` and fails when a probe and the fixture drift apart.
 
 Seed the whole context phase, not just the first read. This model reads the
@@ -166,12 +166,12 @@ not a regression.
 
 ## Rules
 
-1. `foo_ai/` never imports `bench`. The program stays simple; this is a sibling
+1. `foo_ai/` never imports `evals`. The program stays simple; this is a sibling
    tool, like `desktop/`, and `pyproject.toml` packages only `foo_ai*`.
-2. `tests/` never imports `bench`. The suite stays offline and deterministic;
+2. `tests/` never imports `evals`. The suite stays offline and deterministic;
    a probe run needs a live endpoint. The runner's own checks live in
-   `bench/selftest.py`, which is not a `test_*.py` file on purpose.
-3. Run output goes to `bench/results/`, which is ignored by git.
+   `evals/selftest.py`, which is not a `test_*.py` file on purpose.
+3. Run output goes to `evals/results/`, which is ignored by git.
 
 ## The probes
 
