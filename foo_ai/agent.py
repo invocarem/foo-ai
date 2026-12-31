@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from foo_ai import dsml
 from foo_ai.client import ChatError
 from foo_ai.context import Context, TODO_NUDGE_PREFIX
 from foo_ai.runner import active_run, RunStopped
@@ -170,12 +171,18 @@ class Agent:
     def _rounds(self) -> str:
         schemas = self.toolbox.schemas()
         budget = active_run.get()
-        for _ in range(self.max_steps):
+        correcting = False
+        for step in range(self.max_steps):
             if budget is not None:
                 budget.take_step()
-            sent, completion = self._complete(schemas)
+            sent, completion, leaked = self._complete(schemas, correcting)
             self.context.observe(sent, completion.usage)
             self._report_usage(completion.usage)
+            if leaked:
+                dsml.retry(self.sink, step + 1 == self.max_steps, budget)
+                correcting = True
+                continue
+            correcting = False
             self.session.add_assistant(
                 completion.content,
                 completion.reasoning_content,
@@ -217,30 +224,26 @@ class Agent:
             self.sink.content(_STOP)
         return _STOP
 
-    def _complete(self, schemas):
-        self.context.fit(
-            self.session,
-            self.provider.context_window,
-            self.client,
-            self.sink,
-        )
-        sent = list(self.session.messages)
+    def _complete(self, schemas, correcting=False):
+        self.context.fit(self.session, self.provider.context_window, self.client, self.sink)
+
+        def request():
+            return dsml.complete(self.provider, self.client, self.session.messages, schemas, self.sink, correcting)
+
         try:
-            completion = self.client.complete(sent, schemas, self.sink)
+            return request()
         except ChatError as exc:
             if not _context_length_error(exc):
                 raise
             if not self.context.force_discard(self.session, self.provider.context_window, self.sink):
                 raise
-            sent = list(self.session.messages)
-            completion = self.client.complete(sent, schemas, self.sink)
-        return sent, completion
+            return request()
 
     def _closing_answer(self) -> str:
-        sent, completion = self._complete(None)
+        sent, completion, leaked = self._complete(None)
         self.context.observe(sent, completion.usage)
         self._report_usage(completion.usage)
-        if completion.tool_calls and not completion.content.strip():
+        if leaked or (completion.tool_calls and not completion.content.strip()):
             if self.sink is not None:
                 self.sink.content(_STOP)
             return _STOP
@@ -248,12 +251,7 @@ class Agent:
         # them go with them: a function_call replayed without its result is
         # rejected on the next request.
         output = [] if completion.tool_calls else completion.output
-        self.session.add_assistant(
-            completion.content,
-            completion.reasoning_content,
-            [],
-            output,
-        )
+        self.session.add_assistant(completion.content, completion.reasoning_content, [], output)
         self.session.save()
         return completion.content
 
