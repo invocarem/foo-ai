@@ -230,7 +230,7 @@ class PackageTests(unittest.TestCase):
         self.assertIsNone(build_parser().get_default("max_steps"))
         self.assertIsNone(build_parser().get_default("launch"))
         self.assertEqual(build_parser().get_default("read_timeout"), 300.0)
-        self.assertEqual(__version__, "0.1.0")
+        self.assertEqual(__version__, "0.1.1")
         self.assertFalse(SYSTEM_PROMPT.endswith("\n"))
         self.assertTrue(SYSTEM_PROMPT.startswith("You are Foo AI, a coding agent.\n"))
         self.assertIn("Use write_file only to create files.", SYSTEM_PROMPT)
@@ -406,7 +406,7 @@ class PackageTests(unittest.TestCase):
             "/exit to quit, /reset to clear the conversation, /resume to answer the unfinished turn, /jobs to list background commands, /stop to stop one, /pwd to print the workspace path, /status to show the provider, model and branch.\n",
             result.stdout,
         )
-        self.assertIn("Skills: /explore, /review.\n", result.stdout)
+        self.assertIn("Skills: /bench, /explore, /review.\n", result.stdout)
         self.assertIn("\n> ", result.stdout)
         self.assertIn("Conversation cleared.\n", result.stdout)
 
@@ -5714,9 +5714,20 @@ class SkillTests(unittest.TestCase):
         self.assertIsNotNone(client.seen[-1]["tools"])
         self.assertIn("tool-call limit reached", client.seen[-1]["messages"][-1]["content"])
 
+    def test_bench_slash_passes_scenario_to_inline_playbook(self):
+        agent, session, _, client, catalog = self._agent([answer("Started.")])
+        bench = catalog.get("bench")
+        self.assertEqual(bench.run, "inline")
+        self.assertIn("python3 -m services.supervisor --scenario", bench.body)
+        arguments = "dragonscale-from-docs --max-seconds 7200"
+        agent.run_slash("/bench " + arguments, "bench", arguments)
+        expected = bench.body + "\n\nArguments:\n" + arguments
+        self.assertEqual(client.seen[0]["messages"][1]["content"], expected)
+        self.assertEqual(session.messages[1]["content"], expected)
+
     def test_builtin_review_and_project_override(self):
         catalog = load_skills(self.workspace)
-        self.assertEqual([skill.name for skill in catalog.entries], ["explore", "review"])
+        self.assertEqual([skill.name for skill in catalog.entries], ["bench", "explore", "review"])
         explore = catalog.get("explore")
         self.assertEqual(explore.run, "subagent")
         self.assertEqual(explore.tools, ("read_file", "list_dir", "glob", "grep"))
@@ -5733,7 +5744,7 @@ class SkillTests(unittest.TestCase):
         self.assertFalse(prompt.endswith("\n"))
         self.assertIn(f"\n\nWorkspace: {self.workspace}\nTool paths are relative to that directory. The shell starts there.", prompt)
         self.assertIn(
-            "\n\nSkills:\n- explore (subagent): Investigate repository structure or behavior in a read-only subagent.\n- review (subagent): Review the working tree for correctness, security, and missing tests.",
+            "\n\nSkills:\n- bench (inline): Run, monitor, replay and compare DragonScale benchmarks with Supervisor.\n- explore (subagent): Investigate repository structure or behavior in a read-only subagent.\n- review (subagent): Review the working tree for correctness, security, and missing tests.",
             prompt,
         )
         self.assertEqual(
@@ -5762,7 +5773,7 @@ class SkillTests(unittest.TestCase):
         self._write_skill("Nope", "---\nname: Nope\n---\n\nHi.\n")
         self._write_skill("note", "hello\n")
         replaced = load_skills(self.workspace)
-        self.assertEqual([skill.name for skill in replaced.entries], ["check", "explore", "review"])
+        self.assertEqual([skill.name for skill in replaced.entries], ["bench", "check", "explore", "review"])
         self.assertEqual(replaced.get("review").description, "Project review.")
         self.assertEqual(replaced.get("review").body, "Project body.")
         self.assertEqual(replaced.get("check").run, "inline")
@@ -5773,7 +5784,7 @@ class SkillTests(unittest.TestCase):
                 "Skill skipped: .foo-ai/skills/note/SKILL.md: frontmatter is missing\n",
             ],
         )
-        self.assertEqual(skills_banner(replaced), "Skills: /check, /explore, /review.")
+        self.assertEqual(skills_banner(replaced), "Skills: /bench, /check, /explore, /review.")
 
     def test_skipped_reasons_and_shell_guard(self):
         self._write_skill(
@@ -5835,7 +5846,7 @@ class SkillTests(unittest.TestCase):
                 f"---\nname: {name}\ndescription: Reserved.\nrun: inline\n---\n\nBody.\n",
             )
         catalog = load_skills(self.workspace)
-        self.assertEqual([skill.name for skill in catalog.entries], ["explore", "review"])
+        self.assertEqual([skill.name for skill in catalog.entries], ["bench", "explore", "review"])
         for name in names:
             self.assertIn(
                 f"Skill skipped: .foo-ai/skills/{name}/SKILL.md: name is reserved\n",
@@ -5975,7 +5986,7 @@ class SkillTests(unittest.TestCase):
             ["system", "user", "assistant", "tool", "assistant"],
         )
         self.assertIn(
-            "Skills:\n- explore (subagent): Investigate repository structure or behavior in a read-only subagent.\n- review (subagent):",
+            "Skills:\n- bench (inline): Run, monitor, replay and compare DragonScale benchmarks with Supervisor.\n- explore (subagent): Investigate repository structure or behavior in a read-only subagent.\n- review (subagent):",
             session.messages[0]["content"],
         )
 
@@ -6089,7 +6100,7 @@ class SkillTests(unittest.TestCase):
         interactive = run_cli([], self.workspace, stdin="/review\n/exit\n", env=env)
         self.assertEqual(interactive.returncode, 0, interactive.stderr)
         self.assertIn("Looks good.", interactive.stdout)
-        self.assertIn("Skills: /explore, /review.\n", interactive.stdout)
+        self.assertIn("Skills: /bench, /explore, /review.\n", interactive.stdout)
         child = captured["bodies"][0]
         self.assertTrue(child["messages"][0]["content"].startswith("You are a read-only code reviewer."))
         self.assertEqual(child["messages"][1]["content"], "Review the uncommitted changes.")

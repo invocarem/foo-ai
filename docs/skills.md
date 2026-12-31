@@ -70,6 +70,7 @@ When at least one skill loaded, the system prompt is the prompt in [Agent loop](
 
 ```text
 Skills:
+- bench (inline): Run, monitor, replay and compare DragonScale benchmarks with Supervisor.
 - explore (subagent): Investigate repository structure or behavior in a read-only subagent.
 - review (subagent): Review the working tree for correctness, security, and missing tests.
 ```
@@ -81,7 +82,7 @@ On resume, the stored system message is replaced with that current prompt, catal
 The interactive banner, after the `/exit` line, prints one more line when at least one skill loaded:
 
 ```text
-Skills: /explore, /review.
+Skills: /bench, /explore, /review.
 ```
 
 Several names are comma-separated in catalog order: `Skills: /profile, /review.` A one-shot run does not print this line.
@@ -188,6 +189,25 @@ Otherwise repair the session, save when the repair changed it, save the slash li
 An inline slash does not store the slash line. It sends the rendered playbook through the normal `ask` path, so the stored user message is that playbook.
 
 ## Shipped skills
+
+### Bench
+
+`foo_ai/skills/bench/SKILL.md` is an inline playbook. Its description is `Run, monitor, replay and compare DragonScale benchmarks with Supervisor.` The model interprets the arguments and uses the normal shell tool. Start an interactive session in the Foo AI source checkout. Supervisor is separate from the installed CLI. See the [Supervisor guide](../services/supervisor/README.md) for prerequisites and trust assumptions. Workers run with `--yes` under your account.
+
+| Interactive request | Action |
+| --- | --- |
+| `/bench` | Show usage |
+| `/bench list` | List scenarios at DragonScale HEAD |
+| `/bench foo-from-docs --max-seconds 7200` | Launch and monitor one run |
+| `/bench run dragonscale-from-docs` | Use the scenario's default check |
+| `/bench status` | Inspect recent runs and jobs |
+| `/bench report foo-from-docs-001` | Explain saved results |
+| `/bench compare foo-from-docs-001 foo-from-docs-002` | Compare outcomes and settings |
+| `/bench replay foo-from-docs-001` | Verify the saved delivery again |
+
+DragonScale defaults to `~/code/DragonScale` and runs to `~/FooRuns`. A run argument can also be a directory path. Keep the session open while a background job runs.
+
+### Explore and review
 
 `foo_ai/skills/explore/SKILL.md` is the built-in explore. It is a read-only subagent. Its tools are `read_file`, `list_dir`, `glob`, and `grep`. It has no shell list and no task. Its description is `Investigate repository structure or behavior in a read-only subagent.`
 

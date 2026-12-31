@@ -83,7 +83,7 @@ The words of a one-shot prompt are joined with single spaces, then stripped by `
 | `--read-timeout SECONDS` | Give up on a round that sends nothing for this long. Defaults to 300; `0` waits forever. |
 | `--config PATH` | The settings file the `[cli]` options, the `[notify]` switch and topic, and the `[channel]` url and token are read from. Defaults to `cli/cli.local.toml` under the user configuration directory. It does not change where providers come from. |
 | `--provider` | Named provider to use. See [Provider](provider.md). |
-| `--version` | Print `Foo AI 0.1.0` and exit 0. |
+| `--version` | Print `Foo AI 0.1.1` and exit 0. |
 
 An unknown flag is an argparse error and exits 2. Naming both sides of one option, such as `--yes --no-yes`, is an argparse error too.
 
@@ -176,7 +176,7 @@ Startup order, after MCP connect:
 2. The session note, only when load or a broken file produced one.
 3. `Foo AI · {provider name} · {model}` on standard output.
 4. One MCP line per enabled server, on standard output. Disabled servers print nothing. See [MCP](mcp.md).
-5. Interactive only: `Workspace {resolved path}` and then `/exit to quit, /reset to clear the conversation, /resume to answer the unfinished turn, /jobs to list background commands, /stop to stop one, /pwd to print the workspace path, /status to show the provider, model and branch.` The path uses the platform's usual string form. When at least one skill is loaded, print `Skills: /explore, /review.` on the next line, with every loaded slash name in catalog order. A one-shot run does not print these lines.
+5. Interactive only: `Workspace {resolved path}` and then `/exit to quit, /reset to clear the conversation, /resume to answer the unfinished turn, /jobs to list background commands, /stop to stop one, /pwd to print the workspace path, /status to show the provider, model and branch.` The path uses the platform's usual string form. When at least one skill is loaded, print `Skills: /bench, /explore, /review.` on the next line, with every loaded slash name in catalog order. A one-shot run does not print these lines.
 
 The interactive prompt is a newline, then `> `. When the display is off in an interactive session, the prompt is a newline, `[{workspace path}]`, a newline, then `> `. See [Terminal display](#terminal-display).
 

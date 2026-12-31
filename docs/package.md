@@ -1,6 +1,6 @@
 # Package
 
-Foo AI is a Python package named `foo_ai`, version `0.1.0`. The project root contains the package, `pyproject.toml`, `foo-ai.example.toml`, `cli.example.toml`, and this `docs/` directory.
+Foo AI is a Python package named `foo_ai`, version `0.1.1`. The project root contains the package, `pyproject.toml`, `foo-ai.example.toml`, `cli.example.toml`, and this `docs/` directory.
 
 ## Layout
 
@@ -11,7 +11,7 @@ pyproject.toml
 foo-ai.example.toml
 cli.example.toml
 .gitignore
-foo_ai/__init__.py      # __version__ = "0.1.0"
+foo_ai/__init__.py      # __version__ = "0.1.1"
 foo_ai/__main__.py      # calls main and raises SystemExit
 foo_ai/prompt.py        # the system prompt text
 foo_ai/cli.py           # arguments, printing, prompts, process exit codes
@@ -23,6 +23,7 @@ foo_ai/context.py       # compress, summary, and discard
 foo_ai/session.py       # .foo-ai/session.jsonl
 foo_ai/tools.py         # the built-in tools
 foo_ai/skill.py         # skill files, run_skill, and subagent runs
+foo_ai/skills/bench/SKILL.md
 foo_ai/skills/explore/SKILL.md
 foo_ai/skills/review/SKILL.md
 foo_ai/mcp.py           # stdio MCP
@@ -45,14 +46,14 @@ desktop/                # Electron shell around the page
 ```python
 """Foo AI, a small coding agent."""
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 ```
 
 The running program imports only the standard library. Parse `foo-ai.toml` with `tomllib`. That module is why Python 3.11 is the minimum, and it is the TOML parser: the program does not carry another TOML package and does not implement TOML itself. File diffs are `difflib.unified_diff` with its default of three context lines. Directory search uses `os.walk`. MCP names use `hashlib.sha256`. HTTP uses `urllib.request`. Processes use `subprocess`. The MCP client reads stdout and stderr on separate threads.
 
 ## Install
 
-Setuptools is the build backend only. It is not imported by the running program. The project name is `foo-ai`, the version is `0.1.0` and is read from `foo_ai.__version__` so the package and `--version` share one number, `requires-python` is `>=3.11`, the license is MIT, and `dependencies` is empty. The console script is named `foo-ai` and calls the same `main` as `python -m foo_ai`. `main` accepts an optional argv list and returns an exit code. `--version` prints `Foo AI 0.1.0` to standard output and exits 0.
+Setuptools is the build backend only. It is not imported by the running program. The project name is `foo-ai`, the version is `0.1.1` and is read from `foo_ai.__version__` so the package and `--version` share one number, `requires-python` is `>=3.11`, the license is MIT, and `dependencies` is empty. The console script is named `foo-ai` and calls the same `main` as `python -m foo_ai`. `main` accepts an optional argv list and returns an exit code. `--version` prints `Foo AI 0.1.1` to standard output and exits 0.
 
 With the recommended split, `pyproject.toml` is:
 
@@ -125,7 +126,7 @@ The product has one name and six spellings. The place decides the spelling.
 
 Prose keeps the space the name has. A Python identifier takes an underscore in place of the hyphen, a JavaScript identifier camel-cases the two words, and a shell variable takes capitals and an underscore. When no row fits, use `foo-ai`.
 
-A command beyond `foo-ai` keeps the hyphen and adds a suffix: `foo-ai-desktop`, `foo-ai-channel`. An executable and an archive keep it too: `foo-ai-desktop.exe`, `foo-ai-desktop-0.1.0.AppImage`. The phone status line uses `Foo` alone. [Channel](channel.md) specifies those four sentences: `Foo is waiting.`, `Foo is working.`, `Foo needs you.`, and `Foo is not connected.`
+A command beyond `foo-ai` keeps the hyphen and adds a suffix: `foo-ai-desktop`, `foo-ai-channel`. An executable and an archive keep it too: `foo-ai-desktop.exe`, `foo-ai-desktop-0.1.1.AppImage`. The phone status line uses `Foo` alone. [Channel](channel.md) specifies those four sentences: `Foo is waiting.`, `Foo is working.`, `Foo needs you.`, and `Foo is not connected.`
 
 ## Process order
 

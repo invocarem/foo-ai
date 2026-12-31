@@ -32,7 +32,7 @@ Print the version and exit:
 python -m foo_ai --version
 ```
 
-That prints `Foo AI 0.1.0`.
+That prints `Foo AI 0.1.1`.
 
 A second `foo-ai` in the same workspace does not start. It prints `Foo AI is already running in <workspace>` on standard error and exits 1, so a launch you forgot to close fails at once instead of hanging on its first prompt. The desktop page holds the same lock, so one workspace holds one session whichever program opened it. The lock is `.foo-ai/launch.lock`: the operating system releases it when the process exits, including after a crash, and a different workspace is a different lock. Two agents on one repository are two worktrees; see [Channel](#channel).
 
@@ -50,11 +50,11 @@ foo-ai
 For a CLI-only install, download the `.whl` file from [GitHub Releases](https://github.com/invocarem/foo-ai/releases) and pass its path to `pipx`. Replace the version in this example with the one you downloaded.
 
 ```sh
-pipx install ./foo_ai-0.1.0-py3-none-any.whl
+pipx install ./foo_ai-0.1.1-py3-none-any.whl
 foo-ai --version
 ```
 
-You can also use `python -m pip install ./foo_ai-0.1.0-py3-none-any.whl` in a virtual environment. The wheel installs only `foo-ai`, including the built-in skills and the client for `--channel`. The [desktop app](#desktop-app) and [channel service](#channel) run separately.
+You can also use `python -m pip install ./foo_ai-0.1.1-py3-none-any.whl` in a virtual environment. The wheel installs only `foo-ai`, including the built-in skills and the client for `--channel`. The [desktop app](#desktop-app) and [channel service](#channel) run separately.
 
 Inside the session, `/reset` archives the conversation and starts a new one. `/resume` answers the turn the transcript ends on when the model did not, after a server error, a stop, or Ctrl-C, without sending the message again. `/exit` quits. `/jobs` lists background commands and `/stop` stops them. `/explore how does config load` runs the built-in explore skill. `/review` runs the built-in review skill, and `/review focus on auth` passes that remainder as its task. The transcript is stored in `.foo-ai/session.jsonl` under the workspace and reloaded on the next launch. `--show-thinking` prints the model's reasoning. `--verbose` prints full tool output. `--yes` runs shell commands without asking, including a background start. Those three are saved defaults too: `[cli] thinking`, `[cli] verbose`, and `[cli] yes` in the settings file `--config` names, and `--no-show-thinking`, `--no-verbose`, and `--no-yes` turn one off for the run that names it. `--notify` posts the desktop page's ntfy.sh messages when a request finishes, fails, or waits for you; `[notify] enabled` in that settings file turns it on for every launch, and `--no-notify` turns it off for the run that names it. Set `[notify] topic` to the desktop topic to share a phone subscription. `--channel URL` takes the next interactive command from a channel service at that URL, and posts each turn so the page shows it, and puts its `ask` questions there so the phone answers them; a one-shot run ignores it. `[channel] url` in that settings file is the URL for a launch that names no `--channel`, and a named flag wins. The token is `--channel-token`, or `FOO_AI_CHANNEL_TOKEN`, or `[channel] token` in that settings file. See [Channel](#channel).
 
@@ -151,7 +151,7 @@ foo-ai --until "python -m unittest" --max-steps 80 --max-seconds 900 "Fix the pa
 
 The check runs directly in the workspace after each attempt. Use a trusted command and workspace. Shell commands requested by the model still need their usual approval.
 
-A skill is a `SKILL.md` playbook. The package ships `explore` and `review`. A file at `.foo-ai/skills/<name>/SKILL.md` adds a skill, or replaces the built-in of the same name, on the next launch. See [docs/skills.md](docs/skills.md).
+A skill is a `SKILL.md` playbook. The package ships `bench`, `explore` and `review`. Try `/bench list` or `/bench foo-from-docs` in an interactive session from the Foo AI checkout. See [benchmark commands](docs/skills.md#bench). A file at `.foo-ai/skills/<name>/SKILL.md` adds a skill, or replaces the built-in of the same name, on the next launch. See [docs/skills.md](docs/skills.md).
 
 `edit_file` replaces one exact span of raw file text and prints a diff. It fails when that span is missing or matches more than once. `write_file` creates a new file and fails if the path already exists. `shell` prints the command and waits for `y`, or `a`/`all` to approve the rest of the request, unless `--yes` is set. A foreground `shell` times out after 120 seconds and returns recent output. For long tests, builds or servers, `background: true` uses the same approval and returns a job id. The model can inspect recent output and status with `{"read":"bg-1"}` or wait up to 120 seconds for exit with `{"read":"bg-1","wait":30}`. You can inspect the same job with `/jobs bg-1`. Use `{"id":"bg-1"}` alone or `/stop bg-1` to stop or clear it. Reads and stops need no further approval. A skill shell can only run foreground commands. See [docs/tools.md](docs/tools.md). `todo_write` replaces the task list for the current request. While an item is still open, the agent keeps going, up to two reminders, unless this request already received an answer from `ask`. `ask` stops for a multiple-choice answer, and you can type your own. The same decision is not asked twice. `--yes` does not pick one. A non-interactive run tells the model to state an assumption and continue.
 

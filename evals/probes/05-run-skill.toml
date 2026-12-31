@@ -1,5 +1,5 @@
 # The skill schema is only in the set when skills load, so this probe also
-# proves the wiring: `explore` and `review` are the builtin skills. A subagent
+# proves the wiring: `explore` and `review` are built-in subagent skills. A subagent
 # skill needs arguments, because that text is the only task it sees.
 prompt = """
 Before I commit, run the review skill on the uncommitted change in src/app.py.

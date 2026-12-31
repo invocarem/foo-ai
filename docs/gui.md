@@ -63,7 +63,7 @@ holds one session whichever program opened it.
 | `--channel-token TOKEN` | The channel bearer token. Without the flag it is `FOO_AI_CHANNEL_TOKEN`, then `[channel] token` in the settings file, which the Channel block in settings writes. |
 | `--read-timeout SECONDS` | Give up on a round that sends nothing for this long. Defaults to 300; `0` waits forever. |
 | `--no-browser` | Do not open the page in a browser. |
-| `--version` | Print `Foo AI 0.1.0` and exit 0. |
+| `--version` | Print `Foo AI 0.1.1` and exit 0. |
 
 A configuration error prints its message on standard error and exits 1 before
 anything is served, exactly as in the CLI.
@@ -442,20 +442,20 @@ npm start
 again after each install.
 
 `npm run dist` and `npm run dist:linux` write
-`release/foo-ai-desktop-0.1.0.AppImage`. The image needs FUSE 2 (`libfuse.so.2`):
+`release/foo-ai-desktop-0.1.1.AppImage`. The image needs FUSE 2 (`libfuse.so.2`):
 `libfuse2t64` on current Ubuntu, `libfuse2` on older releases. The
 `chrome-sandbox` inside the image stays owned by the user, so start it with
 `--no-sandbox`:
 
 ```sh
 sudo apt install libfuse2t64
-./foo-ai-desktop-0.1.0.AppImage --no-sandbox
+./foo-ai-desktop-0.1.1.AppImage --no-sandbox
 ```
 
 When `libfuse.so.2` is absent, the same file extracts itself and runs:
 
 ```sh
-./foo-ai-desktop-0.1.0.AppImage --appimage-extract-and-run --no-sandbox
+./foo-ai-desktop-0.1.1.AppImage --appimage-extract-and-run --no-sandbox
 ```
 
 The app icon is `desktop/build/icon.svg`: the page's prompt mark, the name's F

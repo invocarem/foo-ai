@@ -519,7 +519,7 @@ class GuiServerTests(unittest.TestCase):
         self.assertEqual(state["provider"]["model"], "DeepSeek-V4.1-Flash-1017")
         self.assertEqual(state["max_steps"], 200)
         names = [skill["name"] for skill in state["skills"]]
-        self.assertEqual(names, ["explore", "note", "review"])
+        self.assertEqual(names, ["bench", "explore", "note", "review"])
         self.assertEqual(state["session"]["file"], ".foo-ai/session.jsonl")
         self.assertEqual(state["session"]["messages"], 0)
         self.assertIn("home", state["providers"])
