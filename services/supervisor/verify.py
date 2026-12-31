@@ -96,6 +96,24 @@ def checkout_delivery(run, record, root, log, timeout=None):
     return checkout, changes
 
 
+def prepare_rebuild(source, run, record):
+    """Read the tested commit from its bundle, never the worker's live files."""
+    source = source.expanduser().resolve(strict=True)
+    delivery = json.loads((source / "run.json").read_text())
+    # Earlier versions left acceptance at "running" even after setting tested.
+    if (not isinstance(delivery, dict) or delivery.get("tested") is not True
+            or delivery.get("status") != "tested" or delivery.get("acceptance") not in ("passed", "running")):
+        raise ValueError("rebuild requires a tested delivery")
+    with tempfile.TemporaryDirectory(dir=run) as temp, (run / "prepare.log").open("ab") as log:
+        checkout, _ = checkout_delivery(source, delivery, Path(temp), log)
+        docs = checkout / "docs"
+        if docs.is_symlink() or not docs.is_dir():
+            raise ValueError("delivery requires a docs directory")
+        digest(docs)  # Reject symlinks before copying from the delivery.
+        record["rebuild"] = {"commit": delivery["commit"]}
+        dragonscale.prepare(run, record, use_fixture=True, docs=docs)
+
+
 def verify(run, record, log, timeout=None):
     if digest(run / "acceptance") != record["acceptance_sha256"]:
         raise ValueError("acceptance snapshot changed")

@@ -29,8 +29,8 @@ def snapshot(repo, scenario, python, run, record):
                                  python=str(python.expanduser().absolute()))
 
 
-def prepare(run, record, *, use_fixture):
-    """Use the very same revision for the worker inputs and the grader."""
+def prepare(run, record, *, use_fixture, docs=None):
+    """Pin the fixture and grader together, optionally replacing the specification."""
     config = record["dragonscale"]
     scenario = config["scenario"]
     with tempfile.TemporaryDirectory(dir=run) as temp:
@@ -44,6 +44,14 @@ def prepare(run, record, *, use_fixture):
             return
         workspace = run / "workspace"
         (source / "fixture").rename(workspace)
+        if docs is not None:
+            target = workspace / "docs"
+            for path in target.rglob("*.md"):
+                relative = path.relative_to(target)
+                if not (docs / relative).is_file():
+                    raise ValueError(f"missing delivered specification: docs/{relative}")
+            shutil.rmtree(target)
+            shutil.copytree(docs, target)
         if scenario == "vision-diagram":
             # Match bench.run's default seed and layout.
             with (run / "prepare.log").open("ab") as log, (workspace / "diagram.png").open("wb") as out:
@@ -55,12 +63,16 @@ def prepare(run, record, *, use_fixture):
     git(workspace, "add", "-f", ".")
     git(workspace, "-c", "user.name=Supervisor", "-c", "user.email=supervisor@localhost",
         "commit", "-qm", f"DragonScale {scenario} fixture at {config['revision']}")
+    if docs is not None:
+        record["rebuild"]["docs_tree"] = git(workspace, "rev-parse", "HEAD:docs")
     record.update(source=f"scenarios/{scenario}/fixture", branch=branch,
                   base=git(workspace, "rev-parse", "HEAD"))
 
 
 def grade(checkout, checks, record, log, env, timeout):
     config = record["dragonscale"]
+    if "rebuild" in record and git(checkout, "rev-parse", "HEAD:docs") != record["rebuild"]["docs_tree"]:
+        raise ValueError("rebuild changed the delivered documentation")
     with tarfile.open(checks / "grader.tar") as archive:
         archive.extractall(checks, filter="data")
     env["DRAGONSCALE_RUNS"] = str(checks / "runs")

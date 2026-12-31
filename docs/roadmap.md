@@ -35,7 +35,7 @@ A goal does not need a finished design before work starts. One or two sentences 
 4. If the document asks for something impossible, or the goal itself seems wrong, stop and ask.
 5. In the morning, run the original approved checks on the final commit and read the document diff.
 
-Use this process for the remaining goals, starting with [goal 7a](#7a-isolate-the-overnight-run).
+Use this process for the remaining goals, starting with [goal 7b](#7b-prove-the-delivered-commit).
 
 ## Research question for 2027
 
@@ -57,10 +57,10 @@ Start with [background output](#3-read-background-commands). Then try diagnosing
 
 ## Goals
 
-Goals 1–3 are complete. See [Progress](#progress) for the trial results.
+Goals 1–3 and 7a are complete for trusted tasks. See [Progress](#progress) for the trial results.
 
-1. **Next up is [goal 7a](#7a-isolate-the-overnight-run).** Isolate the overnight run before allowing unattended changes.
-2. [Goal 7b](#7b-prove-the-delivered-commit) verifies the delivered commit independently.
+1. **Next up is [goal 7b](#7b-prove-the-delivered-commit).** Reproduce a trusted self-change and rebuild the CLI from its delivered docs under observation.
+2. Complete [goal 7c](#7c-isolate-the-host) before unattended runs.
 3. [Goal 8](#8-recover-automatically) addresses model-server failures that currently end a `--until` run.
 4. Pursue goals [4](#4-keep-notes), [5](#5-learn-skills-safely) and [6](#6-let-skills-call-skills) only if overnight runs show they are needed.
 
@@ -141,26 +141,30 @@ This is an experiment. Keep it only if the task results from goal 1 improve.
 
 ### 7. Deliver a tested branch
 
-The overnight result is a branch the user can review in the morning. Isolation comes first, so an unattended run cannot change the user's checkout or the host.
+The overnight result is a branch the user can review in the morning. Use trusted tasks under observation until [host isolation](#7c-isolate-the-host) is in place.
 
 [Supervisor](../services/supervisor/README.md) runs one trusted task at a time. Foo uses [`--until`](agent-loop.md#checked-one-shot-runs) to fix local failures. Supervisor then checks the committed files in a clean checkout using an acceptance script or DragonScale. The [review and replay guide](../services/supervisor/README.md#review-or-replay) explains how to reproduce the result without launching Foo again.
 
-#### 7a. Isolate the overnight run
+#### 7a. Separate the working directory
 
-- Start from a recorded base commit on a new branch in a private Git repository. Leave the user's checkout and uncommitted changes untouched.
-- Set permissions before the run. If the task needs additional permission, stop and report the blocker.
-- Isolate unattended shell commands from the host: run them in a sandbox with the worktree mounted, or restrict them to the worktree and require approval outside it.
+Start the worker and local checks on a new branch in a private Git repository at the recorded source commit. Keep the source checkout, index, refs and local edits separate. Commands retain the user's host permissions.
 
-**Done when** an unattended run works only in that worktree, and a command that would change the user's checkout or the host is refused or blocked.
+**Done when** a trusted task commits its delivery in the private repository and leaves the source branch, staged files, unstaged edits and untracked files intact.
 
 #### 7b. Prove the delivered commit
 
 - Commit the change, tests and documentation.
 - Run an independent acceptance check from a clean checkout of that exact commit, with the acceptance tests kept outside the agent's writable workspace.
-- Run `foo-from-docs` on that commit as the documentation check.
+- [Run `foo-from-docs` from the delivered docs](../services/supervisor/README.md#rebuild-from-delivered-docs) as a separate check. Require both results to pass.
 - Report the branch, commit, changes, checks and their results, elapsed time and remaining problems. Only mark the branch tested if that commit passed. Leave review and merging to the user.
 
-**Done when** Foo adds a named feature to itself overnight and the reviewer can reproduce the passing result from a fresh checkout. As a control, repeat with a required file left uncommitted. Verification must fail.
+**Done when** Foo adds a named feature to itself in a trusted trial and the reviewer can reproduce the passing result from a fresh checkout. As a control, repeat with a required file left uncommitted. Verification must fail.
+
+#### 7c. Isolate the host
+
+Set permissions before unattended runs. Enforce them for worker commands, local checks and independent verification. Stop and report requests for additional access.
+
+**Done when** attempts to modify the source checkout, saved evidence or host files outside the allowed directories are blocked. Verify that cancellation also stops detached children.
 
 ### 8. Recover automatically
 
@@ -199,6 +203,7 @@ The overnight result is a branch the user can review in the morning. Isolation c
 | 4. Keep notes | Not started |
 | 5. Learn skills safely | Not started |
 | 6. Let skills call skills | Not started |
-| 7a. Isolate the overnight run | In progress. Supervisor keeps Git history separate. Shell commands can still access the host. Next, enforce isolation and test that a write outside the workspace is blocked. |
-| 7b. Prove the delivered commit | In progress. Verification and replay work, and the missing-file control fails as expected. The overnight self-change and `foo-from-docs` rebuild remain open. |
+| 7a. Separate the working directory | Complete for trusted tasks. [Supervisor tests](../tests/test_supervisor.py) verify the pinned base, private branch and preservation of source refs, index and local edits. |
+| 7b. Prove the delivered commit | In progress. Verification and replay work, and the missing-file control fails as expected. The rebuild path has scripted coverage. A live self-change and rebuild remain open. |
+| 7c. Isolate the host | Deferred. Worker commands and checks retain host access. Required before unattended runs. |
 | 8. Recover automatically | In progress. The manual path shipped as `/resume`, which answers an unfinished turn ([Agent loop](agent-loop.md#unfinished-turns)). Retrying without a typed command is not started. |

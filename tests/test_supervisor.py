@@ -1,6 +1,7 @@
 """Exercise the service entirely through its CLI without a live model."""
 
 from contextlib import redirect_stderr, redirect_stdout
+import argparse
 import io
 import json
 from pathlib import Path
@@ -15,6 +16,8 @@ from unittest.mock import patch
 
 from foo_ai.client import ChatError, Client, Completion
 from services.reviewer import __main__ as reviewer
+from services.supervisor import __main__ as supervisor
+from services.supervisor.workspace import git
 
 
 WORKER = """#!/bin/sh
@@ -100,9 +103,45 @@ class SupervisorTests(unittest.TestCase):
         self.assertEqual(record["local"], "failed")
         self.assertEqual(record["acceptance"], "not requested")
 
+    def test_private_git_preserves_source_and_excludes_session(self):
+        (self.repo / "private").write_text("local only")
+        (self.repo / "staged").write_text("pending")
+        self.git("add", "staged")
+        base = git(self.repo, "rev-parse", "HEAD")
+        refs = git(self.repo, "show-ref", "--head")
+        status = git(self.repo, "status", "--porcelain")
+        self.worker.write_text(WORKER + """
+test ! -e private
+test ! -e staged
+test -z "$(git remote)"
+test -d .git
+test ! -e .git/objects/info/alternates
+mkdir .foo-ai
+echo session > .foo-ai/transcript
+git add -A
+test -z "$(git status --porcelain)"
+""" + DELIVER)
+        record = self.job()
+        workspace = self.run_dir / "workspace"
+        self.assertEqual(record["base"], base)
+        self.assertEqual(git(workspace, "rev-parse", "HEAD^"), base)
+        self.assertEqual(git(workspace, "branch", "--show-current"), record["branch"])
+        self.assertEqual(git(self.repo, "show-ref", "--head"), refs)
+        self.assertEqual(git(self.repo, "status", "--porcelain"), status)
+        self.assertEqual((self.repo / "base").read_text(), "dirty")
+        self.assertEqual((self.repo / "private").read_text(), "local only")
+        self.assertEqual((self.repo / "staged").read_text(), "pending")
+
+    def test_reject_runs_inside_source(self):
+        runs = self.repo / "runs"
+        result = subprocess.run([*self.command, "--runs", runs], capture_output=True, text=True)
+        self.assertIn("outside the source checkout", result.stderr)
+        self.assertFalse(runs.exists())
+
     def test_delivery_and_replay(self):
         record = self.job()
         self.assertTrue(record["tested"])
+        self.assertEqual(record["acceptance"], "passed")
         self.assertNotEqual(record["commit"], record["base"])
         self.assertEqual((self.repo / "base").read_text(), "dirty")
         self.assertFalse((self.repo / "result").exists())
@@ -138,6 +177,17 @@ class SupervisorTests(unittest.TestCase):
         record = self.job(expected=1)
         self.assertEqual(record["exit"], 7)
         self.assertEqual(record["acceptance"], "skipped")
+
+    def test_version_probe_counts_against_worker_deadline(self):
+        args = argparse.Namespace(worker=str(self.worker), scenario=None)
+        (self.root / "workspace").mkdir()
+        with patch.object(supervisor.time, "monotonic", side_effect=[10, 14.5]), \
+                patch.object(supervisor.proc, "run", return_value=subprocess.CompletedProcess([], 0, "v1")) as probe, \
+                patch.object(supervisor.proc, "spawn") as spawn:
+            with self.assertRaisesRegex(TimeoutError, "no worker time"):
+                supervisor.dispatch(args, self.root, {}, deadline=15)
+        self.assertEqual(probe.call_args.kwargs["timeout"], 5)
+        spawn.assert_not_called()
 
     def test_worker_timeout(self):
         self.worker.write_text(WORKER + "sleep 30")
@@ -218,6 +268,47 @@ echo "$*" | grep -F 'python3 -m pytest -q'
         self.assertEqual(record["source"], "scenarios/demo/fixture")
         shutil.rmtree(self.repo)
         self.assertEqual(self.replay().returncode, 0)
+
+    def rebuild(self, extra="", expected=0):
+        self.worker.write_text(WORKER + """
+mkdir docs
+echo delivered > docs/README.md
+git add docs
+""" + DELIVER + "echo dirty > docs/README.md\n")
+        delivery = self.job()
+        source = self.run_dir
+        self.make_grader("PASS")
+        scenario = self.repo / "scenarios/foo-from-docs"
+        (scenario / "fixture/docs").mkdir(parents=True)
+        (scenario / "fixture/docs/README.md").write_text("old fixture")
+        (scenario / "fixture/base").write_text("original")
+        (scenario / "prompt.md").write_text("Rebuild Foo")
+        self.git("add", "scenarios")
+        self.git("commit", "-qm", "fixture")
+        self.worker.write_text(WORKER + """
+test "$(cat docs/README.md)" = delivered
+test ! -e result
+""" + extra + DELIVER)
+        self.runs = self.root / "rebuilds"
+        self.command = [sys.executable, "-B", "-m", "services.supervisor",
+                        "--worker", self.worker, "--runs", self.runs]
+        record = self.job("--scenario", "foo-from-docs", "--rebuild-from", source,
+                          "--dragonscale", self.repo, expected=expected)
+        self.assertEqual(record["rebuild"]["commit"], delivery["commit"])
+        return record
+
+    def test_rebuild_from_committed_docs_and_replay(self):
+        record = self.rebuild()
+        self.assertTrue(record["tested"])
+        self.assertEqual(record["rebuild"]["docs_tree"], git(self.run_dir / "workspace", "rev-parse", "HEAD:docs"))
+        shutil.rmtree(self.root / "runs")
+        shutil.rmtree(self.repo)
+        self.assertEqual(self.replay().returncode, 0)
+
+    def test_rebuild_cannot_change_specification(self):
+        record = self.rebuild("echo edited > docs/README.md; git add docs\n", expected=1)
+        self.assertFalse(record["tested"])
+        self.assertIn("changed the delivered documentation", record["problem"])
 
     def run_review(self, responses, expected=0):
         launch = self.root / "launch.toml"

@@ -1,6 +1,6 @@
 # Supervisor
 
-**Status** — The single-job CLI runs from this checkout on Linux. Host isolation and the persistent service remain planned under [the roadmap](../../docs/roadmap.md#7a-isolate-the-overnight-run).
+**Status** — The single-job CLI runs from this checkout on Linux. The private repository covers [goal 7a](../../docs/roadmap.md#7a-separate-the-working-directory). [Host isolation](../../docs/roadmap.md#7c-isolate-the-host) and the persistent service remain planned.
 
 **Use only trusted tasks, repositories and checks under observation.** The worker runs with `--yes` and inherits your environment, including provider credentials. Commands can access your host and network. A separate Git repository protects against accidental mixing of changes, but a command can still modify the original checkout or the saved evidence. Process group cleanup cannot guarantee removal of detached sessions.
 
@@ -20,7 +20,7 @@ Omit `--acceptance` for a local check only. A successful worker exit returns zer
 
 Supply `--acceptance` to require a new commit and independent verification. See the [standalone TaskHub repair](examples/taskhub/README.md) for a complete example without DragonScale.
 
-Use `--launch` and `--provider` to select worker settings. For independently checked runs, the total deadline includes verification. Supervisor reserves 20% of the budget, up to 60 seconds, for delivery and verification. Ctrl-C cancels the job. The acceptance script runs with `/bin/sh -e` in a clean checkout with a minimal environment. For multiple files, supply a directory containing `check.sh` and use `$ACCEPTANCE` inside the script to locate its siblings.
+Use `--launch` and `--provider` to select worker settings. For independently checked runs, the total deadline includes verification. Supervisor reserves 20% of the budget, up to 60 seconds, for delivery and verification. The worker version probe counts against the worker deadline. Ctrl-C cancels the job. The acceptance script runs with `/bin/sh -e` in a clean checkout with a minimal environment. For multiple files, supply a directory containing `check.sh` and use `$ACCEPTANCE` inside the script to locate its siblings.
 
 ## Run a DragonScale scenario
 
@@ -39,6 +39,19 @@ The local check defaults to `python3 -m pytest -q`, except for `dragonscale-from
 The grader uses DragonScale's `.venv/bin/python` when present, falling back to the Python running Supervisor. Override it with `--grader-python PATH`. For fixture runs, Supervisor prepends that interpreter's directory to the worker's PATH so local tests can find the same dependencies. Install pytest in that environment for the TaskHub scenario.
 
 Supervisor runs `bench.run --prebuilt` on a clean checkout of the delivery and requires a `PASS` verdict. The score is informational. Replay uses the saved grader snapshot and requires the recorded Python environment with the grader dependencies. Use a Python release with tar extraction filters for DragonScale (3.11.4+).
+
+## Rebuild from delivered docs
+
+For [goal 7b](../../docs/roadmap.md#7b-prove-the-delivered-commit), first run the Foo feature task with independent acceptance. Set `run` to its tested run directory. Start a second worker with its own budget.
+
+```sh
+python3 -m services.supervisor --scenario foo-from-docs --rebuild-from "$run" \
+  --max-steps 300 --max-seconds 7200
+```
+
+Supervisor restores the recorded commit from the delivery bundle and copies only its `docs/` into a fresh DragonScale fixture. The pinned scenario supplies the prompt, scope, public tests and grader. Omit `--repo` and `--task`. Missing specification files, symlinks in the docs or a rebuild commit that changes the specification fail the run. Without `--rebuild-from`, the scenario uses DragonScale's original docs.
+
+Keep both run directories. The rebuild's `run.json` records the feature commit as `rebuild.commit`, the fixture's Git tree ID for the delivered docs as `rebuild.docs_tree` and the rebuilt implementation as `commit`. Require both runs to pass for goal 7b. Each report describes its own check. Replay grades the saved implementation without launching another worker.
 
 ## Review or replay
 
