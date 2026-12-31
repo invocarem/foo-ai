@@ -32,7 +32,7 @@ python3 -m services.supervisor \
   --max-steps 100 --max-seconds 1800
 ```
 
-Supervisor snapshots the committed scenario and grader from `~/code/DragonScale` at HEAD. Use `--dragonscale PATH` for another checkout. It reads `prompt.md`, creates a fresh Git repository with the scenario fixture as its first commit, and keeps the grader and hidden tests outside the worker checkout. The vision scenario also gets the default generated diagram.
+The scenario run directory is named `run-<scenario>-001`, then `-002` and so on in the runs directory. Supervisor snapshots the committed scenario and grader from `~/code/DragonScale` at HEAD. Use `--dragonscale PATH` for another checkout. It reads `prompt.md`, creates a fresh Git repository with the scenario fixture as its first commit, and keeps the grader and hidden tests outside the worker checkout. The vision scenario also gets the default generated diagram.
 
 The local check defaults to `python3 -m pytest -q`, except for `dragonscale-from-docs`, which uses `python3 -m unittest discover -s tests`. Override the prompt with `--task FILE` or the check with `--until COMMAND`. Supplying `--repo PATH` explicitly starts from that repository's HEAD instead of the fixture and preserves the worker's normal PATH.
 
@@ -55,7 +55,7 @@ Keep both run directories. The rebuild's `run.json` records the feature commit a
 
 ## Review or replay
 
-The printed run directory defaults to `~/FooRuns/run-*`. Read `run.json` for the result, `stdout.log` and `stderr.log` for worker output, and `verify.log` for acceptance output. DragonScale jobs also save `verify.dragonscale.json` when grading completes. Treat logs and the task text as private.
+The printed run directory defaults to `~/FooRuns/run-*`: scenario jobs count up from `run-<scenario>-001` and other jobs get a random suffix. Read `run.json` for the result, `stdout.log` and `stderr.log` for worker output, and `verify.log` for acceptance output. DragonScale jobs also save `verify.dragonscale.json` when grading completes. Treat logs and the task text as private.
 
 For runs with a delivery bundle, set `run` to the printed directory. Replay uses the saved Git bundle and acceptance snapshot. It leaves the original report unchanged.
 

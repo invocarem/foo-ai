@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import subprocess
@@ -142,6 +143,25 @@ def supervise(args, repo, run, task):
     return 1
 
 
+def new_run(runs, scenario):
+    """Name scenario runs in order; jobs without a scenario get a random name."""
+    if scenario is None:
+        return Path(tempfile.mkdtemp(prefix="run-", dir=runs))
+    prefix = "run-" + dragonscale.check_scenario(scenario) + "-"
+    pattern = re.compile(re.escape(prefix) + r"(\d+)\Z")
+    taken = [int(match.group(1)) for path in runs.iterdir()
+             if (match := pattern.match(path.name))]
+    number = max(taken, default=0) + 1
+    while True:
+        run = runs / f"{prefix}{number:03d}"
+        try:
+            run.mkdir()
+        except FileExistsError:
+            number += 1
+        else:
+            return run
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="python3 -m services.supervisor",
                                      description=__doc__, epilog=verify.WARNING, allow_abbrev=False)
@@ -189,7 +209,7 @@ def main(argv=None):
         if args.scenario and runs.is_relative_to(args.dragonscale.expanduser().resolve()):
             raise ValueError("runs must be outside DragonScale")
         runs.mkdir(parents=True, exist_ok=True)
-        run = Path(tempfile.mkdtemp(prefix="run-", dir=runs))
+        run = new_run(runs, args.scenario)
         print(f"Run: {run}", flush=True)
         return supervise(args, repo, run, task)
     except (OSError, ValueError) as exc:

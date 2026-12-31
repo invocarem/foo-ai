@@ -11,9 +11,14 @@ import tempfile
 from .workspace import execute, git, initialize
 
 
-def snapshot(repo, scenario, python, run, record):
+def check_scenario(scenario):
     if not re.fullmatch("[a-zA-Z0-9_-]+", scenario):
         raise ValueError("expected a scenario name")
+    return scenario
+
+
+def snapshot(repo, scenario, python, run, record):
+    scenario = check_scenario(scenario)
     repo = repo.expanduser().resolve()
     if python is None:
         venv = repo / ".venv/bin/python"

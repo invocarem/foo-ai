@@ -138,6 +138,19 @@ test -z "$(git status --porcelain)"
         self.assertIn("outside the source checkout", result.stderr)
         self.assertFalse(runs.exists())
 
+    def test_scenario_run_directories_count_up(self):
+        self.runs.mkdir(parents=True)
+        (self.runs / "run-demo-001").mkdir()
+        (self.runs / "run-demo-004").mkdir()
+        (self.runs / "run-other-002").mkdir()
+        (self.runs / "run-demo").mkdir()
+        self.assertEqual(supervisor.new_run(self.runs, "demo").name, "run-demo-005")
+        self.assertEqual(supervisor.new_run(self.runs, "other").name, "run-other-003")
+        self.assertEqual(supervisor.new_run(self.runs, "fresh").name, "run-fresh-001")
+        self.assertRegex(supervisor.new_run(self.runs, None).name, r"^run-[a-z0-9_]{8}$")
+        with self.assertRaisesRegex(ValueError, "expected a scenario name"):
+            supervisor.new_run(self.runs, "../escape")
+
     def test_delivery_and_replay(self):
         record = self.job()
         self.assertTrue(record["tested"])
@@ -266,8 +279,30 @@ echo "$*" | grep -F 'python3 -m pytest -q'
         self.assertTrue(record["tested"])
         self.assertEqual(record["task"], "Fix the fixture")
         self.assertEqual(record["source"], "scenarios/demo/fixture")
+        self.assertEqual(self.run_dir.name, "run-demo-001")
+        self.assertEqual(record["branch"], "foo/run-demo-001")
         shutil.rmtree(self.repo)
         self.assertEqual(self.replay().returncode, 0)
+
+    def test_scenario_runs_share_one_counter(self):
+        self.make_grader("PASS")
+        source = self.repo / "scenarios/demo"
+        (source / "fixture").mkdir()
+        (source / "fixture/base").write_text("original")
+        (source / "prompt.md").write_text("Fix the fixture")
+        self.git("add", "scenarios")
+        self.git("commit", "-qm", "scenario")
+        self.worker.write_text(WORKER + DELIVER)
+        command = [sys.executable, "-B", "-m", "services.supervisor", "--worker", self.worker,
+                   "--runs", self.runs, "--scenario", "demo", "--dragonscale", self.repo]
+        for _ in range(2):
+            result = subprocess.run(command, capture_output=True, text=True, timeout=25)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(sorted(path.name for path in self.runs.iterdir()),
+                         ["run-demo-001", "run-demo-002"])
+        for name in ("run-demo-001", "run-demo-002"):
+            record = json.loads((self.runs / name / "run.json").read_text())
+            self.assertEqual(record["branch"], "foo/" + name)
 
     def rebuild(self, extra="", expected=0):
         self.worker.write_text(WORKER + """
