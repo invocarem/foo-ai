@@ -10,6 +10,19 @@ Each non-blank line is one JSON object. Write the file as UTF-8 with `\n` line e
 
 The file is created on the first user message. A transcript that is only the system prompt is not written. If a save finds one message or zero, and the file exists, delete the file. After each user message, assistant message, tool result, compression, summary, and discard, the whole file is rewritten.
 
+## Project notes
+
+`.foo-ai/notes.md` is the project notes file: one user-editable UTF-8 Markdown file in the workspace for test commands, decisions and mistakes to avoid. The model reads and changes it with `read_file`, `write_file` and `edit_file` like any other workspace file. `grep` and `glob` skip `.foo-ai`, so the system prompt names the path.
+
+When the file exists and holds non-whitespace text, the system prompt carries a notes section. Decode the file as UTF-8 with invalid bytes replaced, strip leading and trailing whitespace, and cut the text to its first 4000 characters followed by `…` when longer. Append a blank line and:
+
+```text
+Project notes (.foo-ai/notes.md):
+{notes}
+```
+
+The section comes after the workspace lines and before the skills catalog. A missing, unreadable or blank file adds nothing and never fails a request. The notes are read when the system prompt is built at session start; `/reset` keeps the file and the notes section from that prompt, and a new session reads the file again. See [Agent loop](agent-loop.md#system-prompt).
+
 ## Message shapes
 
 Key order does not matter on load. These are the objects the agent writes.

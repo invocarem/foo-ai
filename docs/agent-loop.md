@@ -49,7 +49,7 @@ Workspace: {resolved path}
 Tool paths are relative to that directory. The shell starts there.
 ```
 
-`{resolved path}` is the resolved workspace path in the platform's usual string form. When at least one skill is loaded, append a blank line and the catalog from [Skills](skills.md). The full text still has no trailing newline. On resume, the stored system message is replaced with this text, catalog included. The summary call does not use this prompt. Its prompt is in [Context](context.md).
+`{resolved path}` is the resolved workspace path in the platform's usual string form. When `<workspace>/.foo-ai/notes.md` holds non-whitespace text, append a blank line and the project notes section specified in [Session](session.md#project-notes) before the skills catalog. When at least one skill is loaded, append a blank line and the catalog from [Skills](skills.md). The full text still has no trailing newline. On resume, the stored system message is replaced with this text, notes and catalog included. The summary call does not use this prompt. Its prompt is in [Context](context.md).
 
 `run_skill` is one tool call in this loop. The child loop it starts is specified in [Skills](skills.md) and does not consume the parent’s `--max-steps` except during `--until`.
 
