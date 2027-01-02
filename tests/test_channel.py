@@ -1648,6 +1648,7 @@ class CliTests(unittest.TestCase):
             [
                 "/status",
                 "/pwd",
+                "/help",
                 "/reset",
                 "/jobs",
                 "/jobs bg-9",
@@ -1678,6 +1679,16 @@ class CliTests(unittest.TestCase):
             )
         self.assertEqual(code, 0)
         status = f"{workspace}\nlocal · m1\nBranch main"
+        help_text = (
+            "/exit, /quit  Leave the session.\n"
+            "/reset        Archive the conversation and start a new one.\n"
+            "/resume       Answer the unfinished turn.\n"
+            "/jobs [id]    List background commands.\n"
+            "/stop [id]    Stop or clear background commands.\n"
+            "/pwd          Print the workspace path.\n"
+            "/status       Show the workspace path, provider, model and branch.\n"
+            "/help         List these commands."
+        )
         self.assertEqual(
             published,
             [
@@ -1685,6 +1696,8 @@ class CliTests(unittest.TestCase):
                 ("assistant", status),
                 ("user", "/pwd"),
                 ("assistant", str(workspace)),
+                ("user", "/help"),
+                ("assistant", help_text),
                 ("user", "/reset"),
                 ("assistant", "Conversation cleared."),
                 ("user", "/jobs"),

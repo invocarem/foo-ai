@@ -954,7 +954,7 @@ async function send() {
       return;
     } else if (text === '/resume') {
       result = await postJson('/api/resume', {});
-    } else if (text === '/pwd' || text === '/status') {
+    } else if (text === '/pwd' || text === '/status' || text === '/help') {
       result = await postJson('/api/command', { command: text });
     } else if (skill && state.skills.includes(skill)) {
       result = await postJson('/api/slash', { command: text });

@@ -468,6 +468,7 @@ class GuiServerTests(unittest.TestCase):
         self.assertIn(b"/api/events", body)
         self.assertIn(b"/api/resume", body)
         self.assertIn(b"text === '/resume'", body)
+        self.assertIn(b"text === '/help'", body)
         self.assertIn(b"/api/notify", body)
         self.assertIn(b"/api/channel/token", body)
         self.assertIn(b"event.usage", body)
@@ -745,6 +746,12 @@ class GuiServerTests(unittest.TestCase):
         self.assertEqual(
             json.loads(body), {"ok": True, "note": str(self.workspace)}
         )
+        status, body = request(self.base, "/api/command", {"command": "/help"})
+        self.assertEqual(status, 200)
+        result = json.loads(body)
+        self.assertTrue(result["ok"])
+        self.assertIn("/exit, /quit  Leave the session.", result["note"])
+        self.assertIn("Skills:\n  /bench", result["note"])
         status, body = request(self.base, "/api/command", {"command": "/nothing"})
         self.assertEqual(status, 200)
         self.assertEqual(

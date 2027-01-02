@@ -217,8 +217,8 @@ The console program posts a `user` line when a prompt is about to run, an
 line when the turn fails, each with the name it holds. A program without a name
 posts no `name`, and the page shows those entries under `client (no name)`.
 Tool traces and reasoning stay on the console. A local command posts its line
-and reply too, as on the desktop page, so `/pwd`, `/status`, `/reset`, `/jobs`,
-and `/stop` answer on the phone. `/exit` is not posted: the session ends and
+and reply too, as on the desktop page, so `/pwd`, `/status`, `/help`, `/reset`,
+`/jobs`, and `/stop` answer on the phone. `/exit` is not posted: the session ends and
 gives the name back. `/resume` runs a turn the way a skill does, so its line and
 the answer are both posted. A post that fails prints the same `channel failed:`
 line as a poll and does not fail the turn.
@@ -619,8 +619,8 @@ sessions. It polls only while the session is idle: a command that arrives
 during a request waits on the service, and one taken as a request starts is
 held and run at the next idle turn. The command runs as if it had been typed on
 the page, so the transcript shows it and the turn is posted back. A local
-command posts its line and reply too, so `/pwd`, `/status`, `/reset`, `/jobs`,
-and `/stop` answer on the phone.
+command posts its line and reply too, so `/pwd`, `/status`, `/help`, `/reset`,
+`/jobs`, and `/stop` answer on the phone.
 
 A workspace switch moves the identity, not the name: the page keeps the name
 the phone already lists and gives it this folder's label and
@@ -637,8 +637,8 @@ The page's own `ask` sheet is where its question is answered: a desktop session
 does not publish its questions to the service, so the phone's card is the
 console program's. A command sent from the phone to a desktop session that is
 blocked on a question waits on the service until the sheet is answered.
-`/pwd`, `/status`, `/reset`, `/resume`, `/jobs`, `/stop`, a loaded skill, and
-`/exit` work as they do at the prompt; `/exit` leaves the channel and leaves
+`/pwd`, `/status`, `/help`, `/reset`, `/resume`, `/jobs`, `/stop`, a loaded
+skill, and `/exit` work as they do at the prompt; `/exit` leaves the channel and leaves
 the desktop running, because the page has no prompt to quit.
 
 `POST /api/channel` is the control: `{"url": "http://…"}` joins and saves the

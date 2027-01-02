@@ -27,7 +27,7 @@ from foo_ai.notify import Notifier
 from foo_ai.runner import run_until
 from foo_ai.session import Session, SessionSaveError
 from foo_ai.terminal import WorkspaceDisplay
-from foo_ai.skill import load_skills, match_slash, skills_banner, system_prompt
+from foo_ai.skill import help_text, load_skills, match_slash, skills_banner, system_prompt
 from foo_ai.tools import Toolbox, format_jobs, is_background_shell_result
 
 
@@ -339,7 +339,7 @@ def _run(args, workspace: Path) -> int:
         if args.prompt:
             return _one_shot(agent, " ".join(args.prompt), notifier, args.until, args.max_seconds)
         print(f"Workspace {workspace}", flush=True)
-        print("/exit to quit, /reset to clear the conversation, /resume to answer the unfinished turn, /jobs to list background commands, /stop to stop one, /pwd to print the workspace path, /status to show the provider, model and branch.", flush=True)
+        print("Type /help for commands.", flush=True)
         banner = skills_banner(skills)
         if banner:
             print(banner, flush=True)
@@ -843,6 +843,11 @@ def _prompt_loop(
             text = "\n".join(lines)
             print(text, flush=True)
             _reply(channel, command, text)
+            continue
+        if command == "/help":
+            text = help_text(agent.toolbox.skills)
+            print(text, flush=True)
+            _reply(channel, "/help", text)
             continue
         if command == "/reset":
             note = agent.reset()

@@ -402,13 +402,31 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         self.assertIn("Foo AI · home · DeepSeek-V4.1-Flash-1017\n", result.stdout)
         self.assertIn("Workspace ", result.stdout)
-        self.assertIn(
-            "/exit to quit, /reset to clear the conversation, /resume to answer the unfinished turn, /jobs to list background commands, /stop to stop one, /pwd to print the workspace path, /status to show the provider, model and branch.\n",
-            result.stdout,
-        )
+        self.assertIn("Type /help for commands.\n", result.stdout)
         self.assertIn("Skills: /bench, /explore, /remember, /review.\n", result.stdout)
         self.assertIn("\n> ", result.stdout)
         self.assertIn("Conversation cleared.\n", result.stdout)
+
+    def test_interactive_help_lists_commands_and_skills(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = run_cli([], Path(directory), stdin="/help\n/exit\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(
+            "/exit, /quit  Leave the session.\n"
+            "/reset        Archive the conversation and start a new one.\n"
+            "/resume       Answer the unfinished turn.\n"
+            "/jobs [id]    List background commands.\n"
+            "/stop [id]    Stop or clear background commands.\n"
+            "/pwd          Print the workspace path.\n"
+            "/status       Show the workspace path, provider, model and branch.\n"
+            "/help         List these commands.\n"
+            "Skills:\n"
+            "  /bench     Run, monitor, replay and compare DragonScale benchmarks with Supervisor.\n"
+            "  /explore   Investigate repository structure or behavior in a read-only subagent.\n"
+            "  /remember  Save durable project knowledge in .foo-ai/notes.md when requested.\n"
+            "  /review    Review the working tree for correctness, security, and missing tests.\n",
+            result.stdout,
+        )
 
     def test_cli_prints_successful_background_results_in_full(self):
         from foo_ai.cli import CliSink
@@ -5871,7 +5889,7 @@ class SkillTests(unittest.TestCase):
         self.assertEqual(box.run("edit_file", {}), "error: unknown tool 'edit_file'")
 
     def test_slash_commands_are_reserved(self):
-        names = ("stop", "jobs", "pwd", "status", "resume")
+        names = ("stop", "jobs", "pwd", "status", "resume", "help")
         for name in names:
             self._write_skill(
                 name,

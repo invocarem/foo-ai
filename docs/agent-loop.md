@@ -106,10 +106,11 @@ Interactive commands, compared after strip:
 | `/stop` and `/stop bg-1` | Stop or clear background commands. See [Tools](tools.md). |
 | `/pwd` | Print the resolved workspace path. |
 | `/status` | Print the resolved workspace path, then `{provider name} · {model}`, then `Branch {branch}` when the workspace is on a branch. |
+| `/help` | Print the built-in commands and the loaded skills. |
 | `/<skill>` and `/<skill> arguments` | Run a loaded skill. See [Skills](skills.md). The first token must be the slash name. |
 | empty line | Ignored. `ask` is not called. |
 
-Anything else, including `/reset now`, `/resume now`, `/pwd now`, and `/status now`, is a user message. A `/jobs` or `/stop` line is the command in the table even when it carries an id, so it is not a user message. A one-shot prompt is always a user message, including when it begins with `/review`, `/jobs`, or `/stop`.
+Anything else, including `/reset now`, `/resume now`, `/pwd now`, `/status now`, and `/help now`, is a user message. A `/jobs` or `/stop` line is the command in the table even when it carries an id, so it is not a user message. A one-shot prompt is always a user message, including when it begins with `/review`, `/jobs`, or `/stop`.
 
 At a shell confirmation, `a` or `all` approves that command and every later shell command in the current request, including a background start. The next request asks again. A stop does not ask. See [Tools](tools.md).
 
@@ -176,7 +177,7 @@ Startup order, after MCP connect:
 2. The session note, only when load or a broken file produced one.
 3. `Foo AI · {provider name} · {model}` on standard output.
 4. One MCP line per enabled server, on standard output. Disabled servers print nothing. See [MCP](mcp.md).
-5. Interactive only: `Workspace {resolved path}` and then `/exit to quit, /reset to clear the conversation, /resume to answer the unfinished turn, /jobs to list background commands, /stop to stop one, /pwd to print the workspace path, /status to show the provider, model and branch.` The path uses the platform's usual string form. When at least one skill is loaded, print `Skills: /bench, /explore, /remember, /review.` on the next line, with every loaded slash name in catalog order. A one-shot run does not print these lines.
+5. Interactive only: `Workspace {resolved path}` and then `Type /help for commands.` The path uses the platform's usual string form. When at least one skill is loaded, print `Skills: /bench, /explore, /remember, /review.` on the next line, with every loaded slash name in catalog order. A one-shot run does not print these lines.
 
 The interactive prompt is a newline, then `> `. When the display is off in an interactive session, the prompt is a newline, `[{workspace path}]`, a newline, then `> `. See [Terminal display](#terminal-display).
 
@@ -201,6 +202,7 @@ In the table below, `--show-thinking`, `--verbose`, and `--yes` mean the option 
 | `/jobs` and `/stop` | Standard output. See [Tools](tools.md). |
 | `/resume` with nothing to answer | Standard output: `Nothing to resume.` |
 | `/pwd` and `/status` | Standard output. See the interactive commands table. |
+| `/help` | Standard output: the built-in commands and loaded skills. See the interactive commands table. |
 | Full result of any tool | Standard output, with `--verbose`. |
 | `← {tool name} ({N} chars)` | Standard output for the other tools when `--verbose` is off. `N` is the character length of the result string. A successful `shell` background start or stop is the full result above, not this line. |
 | `\nCompressed old tool results.` | Standard error, when compression rewrites at least one stored tool result. |

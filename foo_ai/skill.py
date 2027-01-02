@@ -14,7 +14,7 @@ from foo_ai.vision import ToolResult
 
 _NAME = re.compile(r"^[a-z][a-z0-9]*(-[a-z0-9]+)*$")
 _KEY = re.compile(r"^[a-z][a-z0-9-]*$")
-_RESERVED = {"exit", "quit", "reset", "resume", "stop", "jobs", "pwd", "status"}
+_RESERVED = {"exit", "quit", "reset", "resume", "stop", "jobs", "pwd", "status", "help"}
 _TOOL_ORDER = ("read_file", "list_dir", "glob", "grep", "write_file", "edit_file", "shell", "view_image")
 _DEFAULT_TOOLS = ("read_file", "list_dir", "glob", "grep")
 _FORBIDDEN = set("|;&<>`$()\r\n")
@@ -229,6 +229,32 @@ def skills_banner(catalog: SkillCatalog) -> str | None:
         return None
     names = ", ".join(f"/{skill.name}" for skill in catalog.entries)
     return f"Skills: {names}."
+
+
+_COMMANDS = (
+    ("/exit, /quit", "Leave the session."),
+    ("/reset", "Archive the conversation and start a new one."),
+    ("/resume", "Answer the unfinished turn."),
+    ("/jobs [id]", "List background commands."),
+    ("/stop [id]", "Stop or clear background commands."),
+    ("/pwd", "Print the workspace path."),
+    ("/status", "Show the workspace path, provider, model and branch."),
+    ("/help", "List these commands."),
+)
+
+
+def help_text(catalog: SkillCatalog | None) -> str:
+    """The `/help` text: the built-in commands and the loaded skills."""
+    width = max(len(name) for name, _ in _COMMANDS)
+    lines = [f"{name.ljust(width)}  {description}" for name, description in _COMMANDS]
+    entries = getattr(catalog, "entries", None) or []
+    if entries:
+        lines.append("Skills:")
+        width = max(len(f"/{skill.name}") for skill in entries)
+        for skill in entries:
+            name = f"/{skill.name}"
+            lines.append(f"  {name.ljust(width)}  {skill.description}")
+    return "\n".join(lines)
 
 
 def render_inline(body: str, arguments: str) -> str:

@@ -59,7 +59,7 @@ from foo_ai.lock import FileLock, WorkspaceBusy, lock_workspace
 from foo_ai.mcp import McpPool
 from foo_ai.notify import NotifyError, compose, post_ntfy, question_text, random_topic
 from foo_ai.session import Session
-from foo_ai.skill import load_skills, match_slash, system_prompt
+from foo_ai.skill import help_text, load_skills, match_slash, system_prompt
 from foo_ai.tools import Toolbox, format_jobs, is_background_shell_result, latest_todos
 
 _EVENT_LIMIT = 20_000
@@ -641,6 +641,8 @@ class Hub:
             return self.pwd()
         if command == "/status":
             return self.status_command()
+        if command == "/help":
+            return self.help_command()
         if command == "/reset":
             return self.reset()
         if command == "/resume":
@@ -1055,6 +1057,13 @@ class Hub:
         self.notice(path)
         self._reply("/pwd", path)
         return {"ok": True, "note": path}
+
+    def help_command(self) -> dict:
+        """``/help``: the built-in commands and loaded skills."""
+        text = help_text(self.skills)
+        self.notice(text)
+        self._reply("/help", text)
+        return {"ok": True, "note": text}
 
     def status_command(self) -> dict:
         """``/status``: the path, provider, model, and branch when there is one."""
