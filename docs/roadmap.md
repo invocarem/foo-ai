@@ -200,7 +200,7 @@ Set permissions before unattended runs. Enforce them for worker commands, local 
 | 1. Measure real tasks | Complete. All seven scenarios have [baseline reports](#baseline-runs). `dragonscale-from-docs-002` replaced the timed-out `-001` run. `foo-from-docs-004` passed 40 of 41 hidden checks. The [one-shot error behavior](agent-loop.md) was clarified after that run. |
 | 2. Run until a check passes | Complete for the [POSIX CLI](agent-loop.md#checked-one-shot-runs). `live-goal2-two` passed on the second attempt. `live-goal2-impossible` stopped with `Budget exhausted (--max-steps)` and exit 1. |
 | 3. Read background commands | Complete. In `live-goal3-bg-001`, the agent started TaskHub in the background, read its log file while the server was running and stopped the job. Both `live-goal3-001` and `live-goal3-bg-001` fixed all three defects and passed the hidden checks with no reported orphans. |
-| 4. Keep notes | Not started |
+| 4. Keep notes | Complete. `.foo-ai/notes.md` is injected into the system prompt (4000-character cap with `…`), survives `/reset`, and a new session sees facts written in an earlier one. [Acceptance checks](../tests/test_notes.py) cover injection, truncation, reset and the carried fact. |
 | 5. Learn skills safely | Not started |
 | 6. Let skills call skills | Not started |
 | 7a. Separate the working directory | Complete for trusted tasks. [Supervisor tests](../tests/test_supervisor.py) verify the pinned base, private branch and preservation of source refs, index and local edits. |

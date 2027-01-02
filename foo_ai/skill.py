@@ -188,6 +188,23 @@ def builtin_root() -> Path:
     return Path(__file__).resolve().parent / "skills"
 
 
+NOTES_LIMIT = 4000
+
+
+def project_notes(workspace: Path) -> str | None:
+    """The stripped text of .foo-ai/notes.md, cut to NOTES_LIMIT with a marker."""
+    try:
+        raw = (workspace / ".foo-ai" / "notes.md").read_bytes()
+    except OSError:
+        return None
+    text = raw.decode("utf-8", errors="replace").strip()
+    if not text:
+        return None
+    if len(text) > NOTES_LIMIT:
+        return text[:NOTES_LIMIT] + "…"
+    return text
+
+
 def system_prompt(catalog: SkillCatalog, workspace: Path) -> str:
     text = (
         SYSTEM_PROMPT
@@ -195,6 +212,9 @@ def system_prompt(catalog: SkillCatalog, workspace: Path) -> str:
         + str(workspace.resolve())
         + "\nTool paths are relative to that directory. The shell starts there."
     )
+    notes = project_notes(workspace)
+    if notes is not None:
+        text += "\n\nProject notes (.foo-ai/notes.md):\n" + notes
     if not catalog.entries:
         return text
     lines = [f"- {skill.name} ({skill.run}): {skill.description}" for skill in catalog.entries]
