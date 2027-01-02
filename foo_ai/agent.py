@@ -6,7 +6,7 @@ from foo_ai import dsml
 from foo_ai.client import ChatError
 from foo_ai.context import Context, TODO_NUDGE_PREFIX
 from foo_ai.runner import active_run, RunStopped
-from foo_ai.skill import render_inline, run_subagent
+from foo_ai.skill import render_inline, run_subagent, system_prompt
 from foo_ai.tools import ASK_DISMISSED, ASK_NO_USER, ASK_SKIPPED
 from foo_ai.usage import format_usage_line, parse_usage
 from foo_ai.vision import ToolResult
@@ -59,6 +59,8 @@ class Agent:
     def reset(self) -> str:
         self.context.ratio = 0.25
         self._begin_request()
+        if self.toolbox.skills is not None:
+            self.session.prompt = system_prompt(self.toolbox.skills, self.toolbox.workspace)
         note = self.session.reset()
         self.toolbox.decisions.clear()
         return note

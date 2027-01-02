@@ -25,6 +25,7 @@ foo_ai/tools.py         # the built-in tools
 foo_ai/skill.py         # skill files, run_skill, and subagent runs
 foo_ai/skills/bench/SKILL.md
 foo_ai/skills/explore/SKILL.md
+foo_ai/skills/remember/SKILL.md
 foo_ai/skills/review/SKILL.md
 foo_ai/mcp.py           # stdio MCP
 foo_ai/lock.py          # one launch per workspace

@@ -21,7 +21,7 @@ Project notes (.foo-ai/notes.md):
 {notes}
 ```
 
-The section comes after the workspace lines and before the skills catalog. A missing, unreadable or blank file adds nothing and never fails a request. The notes are read when the system prompt is built at session start; `/reset` keeps the file and the notes section from that prompt, and a new session reads the file again. See [Agent loop](agent-loop.md#system-prompt).
+The section comes after the workspace lines and before the skills catalog. A missing, unreadable or blank file adds nothing and never fails a request. Only regular files resolving inside the workspace are read. At startup and on `/reset`, rebuild the notes section from disk using the loaded skills catalog. Reset leaves the file untouched. Deleting or clearing it removes the section on the next reset or launch. Use [`/remember`](skills.md#remember) to save selected facts. See [Agent loop](agent-loop.md#system-prompt).
 
 ## Message shapes
 

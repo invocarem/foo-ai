@@ -194,8 +194,11 @@ NOTES_LIMIT = 4000
 def project_notes(workspace: Path) -> str | None:
     """The stripped text of .foo-ai/notes.md, cut to NOTES_LIMIT with a marker."""
     try:
-        raw = (workspace / ".foo-ai" / "notes.md").read_bytes()
-    except OSError:
+        path = (workspace / ".foo-ai" / "notes.md").resolve(strict=True)
+        if not path.is_relative_to(workspace.resolve()) or not path.is_file():
+            return None
+        raw = path.read_bytes()
+    except (OSError, RuntimeError):
         return None
     text = raw.decode("utf-8", errors="replace").strip()
     if not text:

@@ -2,7 +2,7 @@
 
 A skill is a Markdown playbook. Adding a skill is adding a directory. The tool list gains one tool, `run_skill`, and does not gain another tool when a second skill appears.
 
-`review` ships with the package. A project file with the same name replaces it. Files are read once, after the workspace path is resolved and before the session file is loaded. A skill written during a session is used on the next launch.
+The package ships four [built-in skills](#shipped-skills). A project file with the same name replaces it. Files are read once, after the workspace path is resolved and before the session file is loaded. A skill written during a session is used on the next launch.
 
 ## Where files live
 
@@ -72,6 +72,7 @@ When at least one skill loaded, the system prompt is the prompt in [Agent loop](
 Skills:
 - bench (inline): Run, monitor, replay and compare DragonScale benchmarks with Supervisor.
 - explore (subagent): Investigate repository structure or behavior in a read-only subagent.
+- remember (inline): Save durable project knowledge in .foo-ai/notes.md when requested.
 - review (subagent): Review the working tree for correctness, security, and missing tests.
 ```
 
@@ -82,7 +83,7 @@ On resume, the stored system message is replaced with that current prompt, catal
 The interactive banner, after the `/exit` line, prints one more line when at least one skill loaded:
 
 ```text
-Skills: /bench, /explore, /review.
+Skills: /bench, /explore, /remember, /review.
 ```
 
 Several names are comma-separated in catalog order: `Skills: /profile, /review.` A one-shot run does not print this line.
@@ -206,6 +207,12 @@ An inline slash does not store the slash line. It sends the rendered playbook th
 | `/bench replay foo-from-docs-001` | Verify the saved delivery again |
 
 DragonScale defaults to `~/code/DragonScale` and runs to `~/FooRuns`. A run argument can also be a directory path. Keep the session open while a background job runs.
+
+### Remember
+
+`/remember` runs inline so it can use the conversation and the usual file tools. Use it on its own to capture durable lessons or give it a specific fact, for example `/remember Run the integration suite with make check-local`. The playbook lives in `foo_ai/skills/remember/SKILL.md`.
+
+The skill reads [project notes](session.md#project-notes) directly, preserves user edits, avoids duplicates and secrets, and reports what changed. It can leave the file alone. There is no automatic end-of-session write. A new session or `/reset` reads the latest file, even when it was edited outside Foo.
 
 ### Explore and review
 

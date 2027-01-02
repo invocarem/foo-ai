@@ -42,6 +42,25 @@ class NotesTests(unittest.TestCase):
         self.assertNotIn("Project notes", prompt)
         self.assertFalse(prompt.endswith("\n"))
 
+    def test_notes_must_resolve_inside_workspace(self):
+        self.notes.parent.mkdir()
+        with tempfile.TemporaryDirectory() as other:
+            outside = Path(other) / "outside.md"
+            outside.write_text("outside", encoding="utf-8")
+            try:
+                self.notes.symlink_to(outside)
+            except OSError as exc:
+                self.skipTest(f"symlinks unavailable: {exc}")
+            self.assertNotIn(HEADER, self._prompt())
+            self.notes.unlink()
+            self.notes.symlink_to(self.notes)
+            self.assertNotIn(HEADER, self._prompt())
+            self.notes.unlink()
+            inside = self.workspace / "decisions.md"
+            inside.write_text("inside", encoding="utf-8")
+            self.notes.symlink_to(inside)
+            self.assertIn(HEADER + "inside", self._prompt())
+
     def test_blank_notes_file_adds_nothing(self):
         self._write_notes(" \n\t\n")
         self.assertNotIn("Project notes", self._prompt())

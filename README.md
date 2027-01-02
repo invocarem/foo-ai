@@ -132,7 +132,7 @@ A session on another computer points at the same service, `--channel http://<ser
 From this directory:
 
 ```sh
-python -m unittest tests.test_foo_ai tests.test_gui tests.test_channel tests.test_terminal
+python -m unittest tests.test_foo_ai tests.test_gui tests.test_channel tests.test_terminal tests.test_notes
 ```
 
 The suite uses only the standard library. It does not call a model server; the desktop tests run the page's server on a free port with a scripted client.
@@ -151,7 +151,7 @@ foo-ai --until "python -m unittest" --max-steps 80 --max-seconds 900 "Fix the pa
 
 The check runs directly in the workspace after each attempt. Use a trusted command and workspace. Shell commands requested by the model still need their usual approval.
 
-A skill is a `SKILL.md` playbook. The package ships `bench`, `explore` and `review`. Try `/bench list` or `/bench foo-from-docs` in an interactive session from the Foo AI checkout. See [benchmark commands](docs/skills.md#bench). A file at `.foo-ai/skills/<name>/SKILL.md` adds a skill, or replaces the built-in of the same name, on the next launch. See [docs/skills.md](docs/skills.md).
+A skill is a `SKILL.md` playbook. The package ships `bench`, `explore`, `remember` and `review`. Use [`/remember`](docs/skills.md#remember) to save project decisions for the next session. Try `/bench list` or `/bench foo-from-docs` in an interactive session from the Foo AI checkout. See [benchmark commands](docs/skills.md#bench). A file at `.foo-ai/skills/<name>/SKILL.md` adds a skill, or replaces the built-in of the same name, on the next launch. See [docs/skills.md](docs/skills.md).
 
 `edit_file` replaces one exact span of raw file text and prints a diff. It fails when that span is missing or matches more than once. `write_file` creates a new file and fails if the path already exists. `shell` prints the command and waits for `y`, or `a`/`all` to approve the rest of the request, unless `--yes` is set. A foreground `shell` times out after 120 seconds and returns recent output. For long tests, builds or servers, `background: true` uses the same approval and returns a job id. The model can inspect recent output and status with `{"read":"bg-1"}` or wait up to 120 seconds for exit with `{"read":"bg-1","wait":30}`. You can inspect the same job with `/jobs bg-1`. Use `{"id":"bg-1"}` alone or `/stop bg-1` to stop or clear it. Reads and stops need no further approval. A skill shell can only run foreground commands. See [docs/tools.md](docs/tools.md). `todo_write` replaces the task list for the current request. While an item is still open, the agent keeps going, up to two reminders, unless this request already received an answer from `ask`. `ask` stops for a multiple-choice answer, and you can type your own. The same decision is not asked twice. `--yes` does not pick one. A non-interactive run tells the model to state an assumption and continue.
 
